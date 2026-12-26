@@ -1,7 +1,7 @@
-Larkyn is private, unless you connect a cloud AI
+Larkyn is private, unless you choose a cloud AI
 
 Larkyn recognizes your speech and cleans up your words on this PC. Nothing you dictate leaves it.
 
-Later you can connect a cloud AI, such as ChatGPT, Claude, Gemini or Grok. This is optional, and it isn't private: the text of your dictations and your list of words go to that company. The company can store them and, depending on the company and your account, may use them to train its AI.
+Later, on the page "AI cleanup", you can choose a cloud AI instead, such as ChatGPT, Claude, Gemini or Grok. This is optional, and it isn't private: the text of your dictations and your list of words go to that company. The company can store them and, depending on the company and your account, may use them to train its AI.
 
 For anything confidential, such as patient details, use the AI on this PC.

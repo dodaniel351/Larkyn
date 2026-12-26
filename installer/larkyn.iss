@@ -3,7 +3,7 @@
 ; Produces dist\installer\LarkynSetup.exe
 
 #define AppName "Larkyn"
-#define AppVersion "0.4.0"
+#define AppVersion "0.4.1"
 #define AppPublisher "Dermatology Solutions Group"
 #define AppExeName "Larkyn.exe"
 

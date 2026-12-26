@@ -93,7 +93,7 @@ def test_old_defaults_move_to_the_new_ones(tmp_path):
     cfg = AppConfig.load(path)
     assert cfg.llm.timeout_s == 30 and cfg.output.paste_delay_ms == 30
     assert cfg.profile_default == "general"  # an existing user keeps their style
-    assert json.loads(path.read_text(encoding="utf-8"))["version"] == 2
+    assert json.loads(path.read_text(encoding="utf-8"))["version"] == AppConfig().version
 
 
 def test_values_the_user_chose_stay(tmp_path):
@@ -111,3 +111,25 @@ def test_old_ollama_setup_moves_to_the_fast_connection(tmp_path):
     path.write_text(json.dumps({"llm": {"provider": "openai", "endpoint": DEFAULT_ENDPOINT}}),
                     encoding="utf-8")
     assert AppConfig.load(path).llm.provider == "ollama"
+
+
+# --- files from version 0.4.0, where every writing style had an AI of its own ------
+@pytest.mark.parametrize("old, ai, exceptions", [
+    ({}, "this_pc", {}),
+    ({"chat": "exact"}, "this_pc", {"chat": "exact"}),
+    (dict.fromkeys(["general", "email", "chat", "technical", "meeting_notes", "exec_summary",
+                    "it_ops", "letters"], "chatgpt"), "chatgpt", {}),
+    ({"email": "chatgpt", "chat": "exact", "clinical": "exact"}, "chatgpt",
+     {"chat": "exact", "clinical": "exact"} | dict.fromkeys(
+         ["general", "technical", "meeting_notes", "exec_summary", "it_ops", "letters"], "this_pc")),
+])
+def test_one_choice_instead_of_one_for_every_style(tmp_path, old, ai, exceptions):
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps({"version": 2, "custom_profiles": {"letters": "Formal."},
+                                "style_ai": old}), encoding="utf-8")
+    for cfg in (AppConfig.load(path), AppConfig.load(path)):  # and again at the next start
+        assert cfg.ai == ai and not cfg.load_problem and cfg.version == 3
+        assert {style: cfg.ai_for(style) for style in exceptions} == exceptions
+        assert cfg.ai_for("clinical") in ("this_pc", "exact")
+        others = {"general", "email", "chat", "letters"} - set(exceptions)
+        assert {cfg.ai_for(style) for style in others} == {ai}

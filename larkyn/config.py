@@ -38,9 +38,9 @@ DEFAULT_VOCABULARY = [
 # The profile key that picks a writing profile from the app being typed into.
 AUTO_PROFILE = "auto"
 
-# Who cleans up the words of a writing style: the AI on this PC, nobody, or a cloud
-# service by its key ("chatgpt").
-THIS_PC = ""
+# Who cleans up what was said: the AI on this PC, nobody, or a cloud service by its
+# key ("chatgpt").
+THIS_PC = "this_pc"
 EXACT = "exact"
 # These never go to a cloud service, whatever the file says. None of the services has
 # an agreement that covers patient details under the plans they can be used with here.
@@ -123,12 +123,15 @@ class AppConfig(BaseModel):
     vocabulary: list[str] = Field(default_factory=lambda: list(DEFAULT_VOCABULARY))
     # key -> guidance text appended to the base system prompt
     custom_profiles: dict[str, str] = Field(default_factory=dict)
-    # writing style -> who cleans it up; the AI on this PC if it isn't listed
+    # Who cleans up: THIS_PC or a cloud service. (output.raw_mode is for nobody.)
+    ai: str = THIS_PC
+    cloud_service: str = ""       # the one that was used last
+    # writing style -> THIS_PC or EXACT, where that differs from the choice above
     style_ai: dict[str, str] = Field(default_factory=dict)
     # cloud service -> model; the service's usual one if it isn't listed
     cloud_models: dict[str, str] = Field(default_factory=dict)
     # Bumped when a default changes in a way older files should pick up.
-    version: int = 2
+    version: int = 3
 
     # Set by load() when the file on disk could not be used as it was.
     _load_problem: str = PrivateAttr(default="")
@@ -139,14 +142,10 @@ class AppConfig(BaseModel):
 
     def ai_for(self, style: str) -> str:
         """Who cleans up a writing style: THIS_PC, EXACT or a cloud service."""
-        chosen = self.style_ai.get(style, THIS_PC)
-        return THIS_PC if style in ONLY_ON_THIS_PC and chosen != EXACT else chosen
-
-    def set_ai_for(self, style: str, ai: str) -> None:
-        if ai == THIS_PC:
-            self.style_ai.pop(style, None)
-        else:
-            self.style_ai[style] = ai
+        chosen = self.style_ai.get(style)
+        if chosen in (THIS_PC, EXACT):
+            return chosen
+        return THIS_PC if style in ONLY_ON_THIS_PC else self.ai
 
     # --- persistence --------------------------------------------------------
     @classmethod
@@ -228,7 +227,26 @@ def _migrate(data: dict) -> bool:
         data.setdefault("profile_default", "general")
         data["version"] = 2
         changed = True
+    if data["version"] == 2:
+        _choose_one_ai(data)
+        data["version"] = 3
+        changed = True
     return changed
+
+
+def _choose_one_ai(data: dict) -> None:
+    """Version 2 had no choice for everything, but one for every writing style. The
+    service that was used most becomes the choice, and the rest keeps what it had."""
+    from larkyn.prompt.profiles import all_profiles  # that module needs this one
+
+    chosen, custom = data.get("style_ai"), data.get("custom_profiles")
+    services = [ai for ai in chosen.values() if ai != EXACT] if isinstance(chosen, dict) else []
+    if services:
+        service = data["ai"] = data["cloud_service"] = max(services, key=services.count)
+        data["style_ai"] = {
+            style: EXACT if chosen.get(style) == EXACT else THIS_PC
+            for style in all_profiles(custom if isinstance(custom, dict) else None)
+            if chosen.get(style) != service}
 
 
 def _drop_invalid(data: dict, exc: ValidationError) -> None:

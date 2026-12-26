@@ -1,4 +1,4 @@
-"""Cloud AI page: connect an AI you already pay for, and choose what it cleans up.
+"""The cloud services on the AI cleanup page: how each one is connected.
 
 Every service is used only in the way its company allows for an app like this one, which
 is why they aren't all connected alike. The README has the sources.
@@ -12,7 +12,7 @@ from dataclasses import dataclass
 
 from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtGui import QIcon
-from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QPushButton, QVBoxLayout, QWidget
 from qfluentwidgets import (
     BodyLabel,
     ComboBox,
@@ -22,20 +22,17 @@ from qfluentwidgets import (
     PasswordLineEdit,
     PrimaryPushButton,
     PushButton,
-    TitleLabel,
     isDarkTheme,
     qconfig,
 )
 
-from larkyn.config import AUTO_PROFILE, EXACT, THIS_PC
 from larkyn.core.interfaces import ModelParams
 from larkyn.llm.cloud import CloudService, KeyService
 from larkyn.llm.errors import LLMError, RewriteCancelled
 from larkyn.llm.grok import INSTALL_PAGE
-from larkyn.prompt.profiles import all_profiles
 from larkyn.ui.context import UiContext
 from larkyn.ui.icons import asset_path
-from larkyn.ui.pages.common import Card, WarningBox, caption, fill, scrolling, try_out
+from larkyn.ui.pages.common import Card, caption, fill, row, try_out
 
 log = logging.getLogger("larkyn.ui")
 
@@ -78,7 +75,7 @@ _TEXTS = {
         leave="Remove the key", busy="Checking the key."),
     "grok": _Texts(
         about="Uses your Grok plan through xAI's own program, Grok Build, which has to be "
-              "installed first. It takes about 400 MB of memory while a writing style uses it.",
+              "installed first. It takes about 400 MB of memory while it's in use.",
         using="Using your Grok plan", links=(("Get Grok Build", INSTALL_PAGE),),
         busy="Finish signing in in your browser. Grok Build's own window shows if there is a "
              "problem."),
@@ -106,19 +103,9 @@ class _ChatGPTButton(QPushButton):
             "QPushButton:disabled { color: #8a8a8a; }")
 
 
-def _row(*widgets: QWidget) -> QWidget:
-    row = QWidget()
-    line = QHBoxLayout(row)
-    line.setContentsMargins(0, 0, 0, 0)
-    line.setSpacing(10)
-    for widget in widgets:
-        line.addWidget(widget)
-    line.addStretch(1)
-    return row
-
-
-class _ServiceCard(Card):
-    """One company's AI: how to connect it, or what can be set once it is."""
+class ServiceCard(Card):
+    """One company's AI: how to connect it, or what can be set once it is. It is used from
+    the moment it is connected."""
 
     changed = Signal()  # connected or no longer connected
     _back = Signal(object)  # something to do on the Qt thread
@@ -127,7 +114,8 @@ class _ServiceCard(Card):
         super().__init__(service.name)
         self._ctx, self._service = ctx, service
         self._texts = texts = _TEXTS[service.key]
-        self._cancel: threading.Event | None = None
+        self._cancel: threading.Event | None = None  # while connecting
+        self._leaving = False
         self._models_known = False
         self._back.connect(lambda work: work())
 
@@ -147,15 +135,15 @@ class _ServiceCard(Card):
             self._key.setMinimumWidth(300)
             self._key.returnPressed.connect(self._connect)
             self._connectBtn = PrimaryPushButton("Connect")
-            out.addWidget(_row(self._key, self._connectBtn, *links))
+            out.addWidget(row(self._key, self._connectBtn, *links))
         elif service.key == "chatgpt":
             self._connectBtn = _ChatGPTButton()
             self._other = PushButton("Use another account")
             self._other.clicked.connect(self._forget)
-            out.addWidget(_row(self._connectBtn, self._other))
+            out.addWidget(row(self._connectBtn, self._other))
         else:
             self._connectBtn = PrimaryPushButton("Sign in")
-            out.addWidget(_row(self._connectBtn, *links))
+            out.addWidget(row(self._connectBtn, *links))
         self._connectBtn.clicked.connect(self._connect)
         self.outer.addWidget(self._out)
 
@@ -171,33 +159,46 @@ class _ServiceCard(Card):
         self._model.setMinimumWidth(240)
         self._model.setAccessibleName(f"Model of {service.name}")
         self._model.currentIndexChanged.connect(self._choose_model)
-        inside.addWidget(_row(BodyLabel("Model"), self._model,
-                              HyperlinkButton(service.usage_url, "Manage usage")))
+        inside.addWidget(row(BodyLabel("Model"), self._model,
+                             HyperlinkButton(service.usage_url, "Manage usage")))
         if texts.hint:
             inside.addWidget(caption(texts.hint))
         self._testBtn = PushButton(FluentIcon.SYNC, "Test it")
         self._testBtn.clicked.connect(self._test)
         self._leaveBtn = PushButton(texts.leave)
         self._leaveBtn.clicked.connect(self._disconnect)
-        inside.addWidget(_row(self._testBtn, self._leaveBtn))
+        inside.addWidget(row(self._testBtn, self._leaveBtn))
         self.outer.addWidget(self._in)
 
         # --- both ---
         self._message = caption()
         self._cancelBtn = PushButton("Cancel")
-        self._cancelBtn.clicked.connect(lambda: self._cancel and self._cancel.set())
-        self.outer.addWidget(_row(self._cancelBtn))
+        self._cancelBtn.clicked.connect(self.give_up)
+        self.outer.addWidget(row(self._cancelBtn))
         self.outer.addWidget(self._message)
         self._say("")
         self.refresh()
 
     # --- showing how things are ----------------------------------------------
+    @property
+    def ready(self) -> bool:
+        return self._service.connected and not self._leaving
+
+    @property
+    def connecting(self) -> bool:
+        return self._cancel is not None
+
+    def give_up(self) -> None:
+        """The user wants something else now."""
+        if self._cancel is not None:
+            self._cancel.set()
+
     def refresh(self) -> None:
-        service, busy = self._service, self._cancel is not None
+        service, busy = self._service, self.connecting or self._leaving
         self._out.setVisible(not service.connected)
         self._in.setVisible(service.connected)
-        self._cancelBtn.parentWidget().setVisible(busy)
-        for control in (self._connectBtn, self._testBtn, self._leaveBtn):
+        self._cancelBtn.parentWidget().setVisible(self.connecting)
+        for control in (self._connectBtn, self._model, self._testBtn, self._leaveBtn):
             control.setEnabled(not busy)
         if self._other is not None:
             self._other.setVisible(service.remembers_account and not busy)
@@ -259,13 +260,15 @@ class _ServiceCard(Card):
                   lambda _nothing: self._connected(), self._not_connected)
 
     def _connected(self) -> None:
+        wanted = not self._cancel.is_set()
         self._cancel, self._models_known = None, False
         if self._key is not None:
             self._key.clear()
-        self._say("Connected. Choose below what it should clean up."
-                  if self._service.key not in self._ctx.config.style_ai.values() else "Connected.")
+        self._say(f"Connected. From now on, {self._service.name} cleans up what you dictate."
+                  if wanted else "Connected.")
+        if wanted:
+            self._ctx.use_ai(self._service.key)
         self.refresh()
-        self._ctx.orchestrator.prepare_ai()
         self.changed.emit()
         if self._service.key == "chatgpt" and self._service.first_time():
             box = MessageBox(
@@ -288,18 +291,20 @@ class _ServiceCard(Card):
         self._connect()
 
     def _disconnect(self) -> None:
-        names = all_profiles(self._ctx.config.custom_profiles)
-        styles = [names[style].name for style in self._ctx.stop_using(self._service.key)
-                  if style in names]
-        self._leaveBtn.setEnabled(False)
+        self._leaving = True
+        self._ctx.stop_using(self._service.key)
+        self._say("Disconnecting.")
+        self.refresh()
+        self.changed.emit()
 
-        def done(note: str) -> None:
-            home = (f" {_and(styles)} will be cleaned up on this PC again." if styles else "")
-            self._say(f"Disconnected.{home} {note}".strip())
+        def done(message: str) -> None:
+            self._leaving = False
+            self._say(message)
             self.refresh()
             self.changed.emit()
 
-        self._run(self._service.disconnect, done, done)
+        self._run(self._service.disconnect,
+                  lambda note: done(f"Disconnected. {note}".strip()), done)
 
     def _choose_model(self, index: int) -> None:
         self._ctx.set_model(self._service.key, self._model.itemData(index))
@@ -317,119 +322,3 @@ class _ServiceCard(Card):
             self.changed.emit()
 
         self._run(lambda: try_out(service, params, ctx.config.vocabulary), done, done)
-
-
-class _Choices(Card):
-    """Which AI cleans up which writing style."""
-
-    def __init__(self, ctx: UiContext) -> None:
-        super().__init__(
-            "Who cleans up what",
-            "“Match the app” chooses between Email, Chat and General. Clinical Documentation "
-            "never goes to a cloud service, because none of these plans covers patient details. "
-            "Keep them out of the other styles too if those use one.")
-        self._ctx = ctx
-        self._off = _row(
-            BodyLabel("“My exact words” is on for everything, so no AI is used right now."),
-            PushButton("Switch to “Match the app”"))
-        self._off.findChild(PushButton).clicked.connect(lambda: ctx.set_style(AUTO_PROFILE))
-        self.outer.insertWidget(2, self._off)
-        self._table: QWidget | None = None
-        for signal in (ctx.bus.profilesEdited, ctx.bus.rawModeChanged):
-            signal.connect(lambda *_: self.refresh())
-        self.refresh()
-
-    def refresh(self) -> None:
-        ctx = self._ctx
-        self._off.setVisible(ctx.style == EXACT)
-        if self._table is not None:
-            self._table.hide()
-            self._table.deleteLater()
-        self._table = QWidget()
-        grid = QGridLayout(self._table)
-        grid.setContentsMargins(0, 4, 0, 0)
-        grid.setHorizontalSpacing(18)
-        grid.setVerticalSpacing(8)
-        grid.setColumnStretch(0, 2)
-        grid.setColumnStretch(1, 3)
-        styles = all_profiles(ctx.config.custom_profiles)
-        everything = [(THIS_PC, "This PC"), *((key, service.name) for key, service in
-                                              ctx.services.items() if service.connected),
-                      (EXACT, "My exact words")]
-        self.boxes: dict[str, ComboBox] = {}
-        self.all = self._add(grid, "Set them all to", everything, None, list(styles))
-        for key, style in styles.items():
-            self.boxes[key] = self._add(grid, style.name, ctx.ais(key),
-                                        ctx.config.ai_for(key), [key])
-        self.outer.addWidget(self._table)
-
-    def _add(self, grid: QGridLayout, name: str, choices, current: str | None,
-             styles: list[str]) -> ComboBox:
-        box, row = ComboBox(), grid.rowCount()
-        if current is None:
-            for value, label in choices:
-                box.addItem(label, userData=value)
-            box.setPlaceholderText("Choose")
-            box.setCurrentIndex(-1)
-        else:
-            fill(box, choices, current)
-        box.setAccessibleName(name)
-        grid.addWidget(BodyLabel(name), row, 0)
-        grid.addWidget(box, row, 1)
-
-        def choose(index: int) -> None:
-            if index < 0:
-                return
-            self._ctx.set_ai(styles, box.itemData(index))
-            if current is None:
-                self.refresh()
-
-        box.currentIndexChanged.connect(choose)
-        return box
-
-
-class CloudPage(QWidget):
-    def __init__(self, ctx: UiContext, parent=None) -> None:
-        super().__init__(parent)
-        self.setObjectName("cloudPage")
-        page = QVBoxLayout(self)
-        page.setContentsMargins(0, 28, 0, 0)
-        page.setSpacing(12)
-        top = QVBoxLayout()
-        top.setContentsMargins(36, 0, 36, 0)
-        top.setSpacing(12)
-        top.addWidget(TitleLabel("Cloud AI"))
-        intro = BodyLabel(
-            "Larkyn cleans up your words on this PC, which is the fastest and most private way. "
-            "If you like, an AI you already pay for can do it for the writing styles you choose. "
-            "It often writes better, but takes a second or two longer.")
-        intro.setWordWrap(True)
-        top.addWidget(intro)
-        # Not among the cards, where it could be scrolled away before somebody connects one.
-        self.warning = WarningBox(
-            "A cloud AI isn't private",
-            "With the AI on this PC, nothing you dictate leaves it. A cloud AI gets the text of "
-            "your dictations and your list of words. The company can store them and, depending "
-            "on the company and your account, may use them to train its AI. Don't use it for "
-            "anything confidential. Your recording always stays here.")
-        top.addWidget(self.warning)
-        page.addLayout(top)
-
-        cards = scrolling(page)
-        self.choices = _Choices(ctx)
-        self.cards = {key: _ServiceCard(ctx, service) for key, service in ctx.services.items()}
-        for card in self.cards.values():
-            card.changed.connect(self.choices.refresh)
-            cards.addWidget(card)
-        cards.addWidget(self.choices)
-        cards.addStretch(1)
-
-    def showEvent(self, event) -> None:  # noqa: N802
-        super().showEvent(event)
-        for card in self.cards.values():
-            card.refresh()  # a sign-in may have run out meanwhile
-        self.choices.refresh()
-
-
-def _and(names: list[str]) -> str:
-    return " and ".join(filter(None, (", ".join(names[:-1]), names[-1])))

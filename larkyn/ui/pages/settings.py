@@ -1,45 +1,45 @@
-"""Settings page, with live apply.
+"""Settings page, with live apply. What is about the AI is on the AI cleanup page.
 
 Changes are written to config.json and broadcast on the signal bus so the
-running pipeline (LLM provider, Whisper engine, hotkey listener, theme) is
-rebuilt immediately — no restart needed.
+running pipeline (Whisper engine, hotkey listener, theme) is rebuilt
+immediately — no restart needed.
 """
 
 from __future__ import annotations
 
 import logging
 import os
-import threading
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QKeySequence
 from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
 from qfluentwidgets import (
     ComboBox,
-    DoubleSpinBox,
     FluentIcon,
     LineEdit,
     PrimaryPushButton,
     PushButton,
-    SpinBox,
-    SwitchButton,
     TitleLabel,
 )
 
 from larkyn import autostart
-from larkyn.config import LLMConfig, app_data_dir
-from larkyn.core.interfaces import ModelParams
+from larkyn.config import app_data_dir
 from larkyn.hotkey import parse_hotkey
-from larkyn.llm.factory import build_llm
 from larkyn.logging_setup import logs_with_dictations, remove_dictations_from_logs
 from larkyn.ui.context import UiContext, hotkey_name
-from larkyn.ui.pages.common import Card, caption, drop_down, fill, say, scrolling, try_out
+from larkyn.ui.pages.common import (
+    Card,
+    caption,
+    drop_down,
+    fill,
+    number,
+    say,
+    scrolling,
+    switch,
+)
 
 log = logging.getLogger("larkyn.ui")
 
-_PROVIDERS = [("ollama", "Ollama (recommended)"), ("openai", "OpenAI-compatible server")]
-_KEEP = [("always", "While Larkyn runs (fastest)"), ("30m", "For 30 minutes after use"),
-         ("5m", "For 5 minutes after use")]
 _WHISPER_MODELS = [
     ("large-v3-turbo", "large-v3-turbo (recommended)"), ("large-v3", "large-v3 (slower)"),
     ("distil-large-v3", "distil-large-v3 (English only)"), ("medium", "medium"),
@@ -156,40 +156,7 @@ class HotkeyEdit(LineEdit):
         self._show_value()
 
 
-class _Number(SpinBox):
-    def wheelEvent(self, event) -> None:  # noqa: N802
-        event.ignore()  # scrolling the page must not change a setting
-
-
-class _Decimal(DoubleSpinBox):
-    def wheelEvent(self, event) -> None:  # noqa: N802
-        event.ignore()
-
-
-def _number(kind, low, high, value, step=1, suffix=""):
-    box = kind()
-    box.setRange(min(low, value), max(high, value))  # keep a value set in the file
-    box.setSingleStep(step)
-    box.setSuffix(suffix)
-    box.setValue(value)
-    return box
-
-
-def _switch(on: bool) -> SwitchButton:
-    switch = SwitchButton()
-    switch.setChecked(on)
-    return switch
-
-
-def _line(text: str) -> LineEdit:
-    line = LineEdit()
-    line.setText(text)
-    return line
-
-
 class SettingsPage(QWidget):
-    _tested = Signal(str)
-
     def __init__(self, ctx: UiContext, parent=None) -> None:
         super().__init__(parent)
         self.setObjectName("settingsPage")
@@ -209,25 +176,6 @@ class SettingsPage(QWidget):
         page.addLayout(header)
 
         cards = scrolling(page)
-
-        # --- AI cleanup ----------------------------------------------------
-        card = Card(
-            "AI cleanup on this PC",
-            "The model that turns your words into clean text. It isn't used while the writing "
-            "style is “My exact words”. ChatGPT, Claude, Gemini or Grok can do it instead, but "
-            "that isn't private: see Cloud AI.")
-        self._provider = card.add("Runs on", drop_down(_PROVIDERS, cfg.llm.provider))
-        self._endpoint = card.add("Address", _line(cfg.llm.endpoint))
-        self._model = card.add("Model", _line(cfg.llm.model))
-        self._keep = card.add("Keep the model in memory", drop_down(_KEEP, cfg.llm.keep_loaded))
-        self._startOllama = card.add("Start Ollama when it's needed", _switch(cfg.llm.start_ollama))
-        self._timeout = card.add("Longest wait before your exact words are used",
-                                 _number(_Number, 2, 300, cfg.llm.timeout_s, suffix=" seconds"))
-        self._testBtn = card.add("", PushButton(FluentIcon.SYNC, "Test it"))
-        self._testBtn.clicked.connect(self._test)
-        self._testResult = card.add("", caption())
-        self._testResult.hide()
-        cards.addWidget(card)
 
         # --- Speech recognition ---------------------------------------------
         card = Card("Speech recognition")
@@ -252,25 +200,14 @@ class SettingsPage(QWidget):
         self._output = card.add("Do this", drop_down(_OUTPUTS, cfg.output.mode))
         self._pasteDelay = card.add(
             "Wait before pasting (raise it if an app pastes older text)",
-            _number(_Number, 0, 2000, cfg.output.paste_delay_ms, step=10, suffix=" ms"))
+            number(0, 2000, cfg.output.paste_delay_ms, step=10, suffix=" ms"))
         cards.addWidget(card)
 
         # --- Startup and look -------------------------------------------------
         card = Card("Startup and appearance")
         self._autostart = card.add("Start Larkyn when I sign in to Windows",
-                                   _switch(autostart.is_enabled()))
+                                   switch(autostart.is_enabled()))
         self._theme = card.add("Colors of this window", drop_down(_THEMES, cfg.theme))
-        cards.addWidget(card)
-
-        # --- Fine tuning --------------------------------------------------------
-        card = Card("Fine tuning the AI", "The defaults suit dictation. Change them only if "
-                     "you use a different model.")
-        self._temperature = card.add("Temperature",
-                                     _number(_Decimal, 0.0, 2.0, cfg.llm.temperature, step=0.1))
-        self._topP = card.add("Top-P", _number(_Decimal, 0.0, 1.0, cfg.llm.top_p, step=0.05))
-        self._maxTokens = card.add("Longest answer",
-                                   _number(_Number, 64, 32768, cfg.llm.max_tokens, suffix=" tokens"))
-        self._think = card.add("Let the model think first (much slower)", _switch(cfg.llm.think))
         cards.addWidget(card)
 
         # --- Data ---------------------------------------------------------------
@@ -288,16 +225,6 @@ class SettingsPage(QWidget):
 
         # What each control sets: (section of the config, name, how to read it).
         self._fields = [
-            ("llm", "provider", self._provider.currentData),
-            ("llm", "endpoint", lambda: self._endpoint.text().strip()),
-            ("llm", "model", lambda: self._model.text().strip()),
-            ("llm", "keep_loaded", self._keep.currentData),
-            ("llm", "start_ollama", self._startOllama.isChecked),
-            ("llm", "timeout_s", self._timeout.value),
-            ("llm", "temperature", lambda: round(self._temperature.value(), 2)),
-            ("llm", "top_p", lambda: round(self._topP.value(), 2)),
-            ("llm", "max_tokens", self._maxTokens.value),
-            ("llm", "think", self._think.isChecked),
             ("stt", "model", self._whisper.currentData),
             ("stt", "device", self._device.currentData),
             ("hotkey", "toggle", lambda: self._hotkey.value),
@@ -305,11 +232,8 @@ class SettingsPage(QWidget):
             ("output", "mode", self._output.currentData),
             ("output", "paste_delay_ms", self._pasteDelay.value),
         ]
-        self._tested.connect(self._show_test)
         ctx.bus.microphoneChanged.connect(
             lambda name: fill(self._mic, ctx.microphones(), name))
-        self._provider.currentIndexChanged.connect(lambda _i: self._show_what_applies())
-        self._show_what_applies()
 
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
@@ -321,38 +245,12 @@ class SettingsPage(QWidget):
         for widget in (self._logNote, self._logBtn):
             widget.setVisible(bool(logs_with_dictations()))
 
-    def _show_what_applies(self) -> None:
-        ollama = self._provider.currentData() == "ollama"
-        for control in (self._keep, self._startOllama, self._think):
-            control.setEnabled(ollama)
-
-    # --- trying the AI out --------------------------------------------------
-    def _test(self) -> None:
-        """Do a small cleanup with what the page shows now, saved or not."""
-        chosen = {name: read() for section, name, read in self._fields if section == "llm"}
-        self._testBtn.setEnabled(False)
-        self._testResult.setText("Testing. If the model has to be loaded, this takes a few seconds.")
-        self._testResult.show()
-        threading.Thread(target=self._try_out, daemon=True,
-                         args=(self._ctx.config.llm.model_copy(update=chosen),)).start()
-
-    def _try_out(self, llm: LLMConfig) -> None:
-        params = ModelParams(llm.model, llm.temperature, llm.top_p, llm.max_tokens)
-        self._tested.emit(try_out(build_llm(llm), params, self._ctx.config.vocabulary))
-
-    def _show_test(self, message: str) -> None:
-        self._testResult.setText(message)
-        self._testBtn.setEnabled(True)
-
     # --- saving -------------------------------------------------------------
     def _save(self) -> None:
         cfg, bus = self._ctx.config, self._ctx.bus
         values = [(section, name, read()) for section, name, read in self._fields]
         if not parse_hotkey(self._hotkey.value):
             say(self, "Those keys can't be used as a hotkey", problem=True)
-            return
-        if any(section == "llm" and value == "" for section, _name, value in values):
-            say(self, "The AI needs an address and a model", problem=True)
             return
 
         changed = set()
@@ -366,7 +264,7 @@ class SettingsPage(QWidget):
             changed.add("theme")
         cfg.save()
 
-        for section, tell in (("llm", bus.llmChanged.emit), ("stt", bus.sttChanged.emit),
+        for section, tell in (("stt", bus.sttChanged.emit),
                               ("hotkey", lambda: bus.hotkeyChanged.emit(cfg.hotkey.toggle)),
                               ("output", bus.outputChanged.emit),
                               ("theme", lambda: bus.themeChanged.emit(cfg.theme))):

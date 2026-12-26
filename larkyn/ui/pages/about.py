@@ -26,14 +26,14 @@ _DESCRIPTION = (
     "grammar and turns rambling speech into clear writing. If you prefer, it "
     "pastes your exact words instead, which is faster.\n\n"
     "Everything runs on your PC, and there is no telemetry. Your words only leave "
-    "it if you connect a cloud AI and choose it for a writing style."
+    "it if you choose a cloud AI on the AI cleanup page."
 )
 
 _TECH = [
     ("Speech recognition", "OpenAI Whisper (large-v3-turbo) via faster-whisper / "
                            "CTranslate2, GPU-accelerated with CUDA"),
     ("Writing engine", "Google Gemma 4 (e2b-it-qat) served locally by Ollama, or a cloud AI "
-                       "that you connect"),
+                       "that you choose"),
     ("Interface", "Python · PySide6 (Qt) · Fluent Design widgets · Figtree typeface "
                   "(SIL Open Font License)"),
     ("Storage", "SQLite with full-text search, kept on your PC"),

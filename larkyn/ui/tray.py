@@ -27,6 +27,7 @@ class TrayController(QObject):
         menu.addSeparator()
         menu.addAction("Dictations", lambda: window().show_dictations())
         menu.addAction("Words", lambda: window().show_words())
+        menu.addAction("AI cleanup", lambda: window().show_cleanup())
         menu.addAction("Settings", lambda: window().show_settings())
         menu.addSeparator()
         menu.addAction("Quit Larkyn", on_quit)

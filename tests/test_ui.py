@@ -230,7 +230,7 @@ def test_the_panel_shows_and_reuses_dictations(ui, wait_for):
 def test_the_tag_says_which_cloud_service_is_used(ui, wait_for):
     overlay = Overlay(ui.ctx, ui.desktop)
     tag = overlay.tag
-    ui.config.style_ai = {"general": "chatgpt"}
+    ui.config.ai = "chatgpt"
     ui.cloud.gate.clear()
     ui.orch.on_hotkey_down()
     assert tag._text.text() == "General style, ChatGPT"
@@ -249,7 +249,7 @@ def test_the_tag_says_which_cloud_service_is_used(ui, wait_for):
 @pytest.mark.parametrize("kind", ["error", "slow"])
 def test_no_internet_still_leaves_this_pc(ui, wait_for, kind):
     overlay = Overlay(ui.ctx, ui.desktop)
-    ui.config.style_ai = {"general": "chatgpt"}
+    ui.config.ai = "chatgpt"
     ui.cloud.error = LLMError("x", kind=kind, short="Can't reach ChatGPT")
     _dictate(ui)
     wait_for(lambda: "Can't reach" in overlay.tag._text.text())
@@ -259,21 +259,32 @@ def test_no_internet_still_leaves_this_pc(ui, wait_for, kind):
     assert ui.cloud.asked == 1
 
 
-@pytest.mark.parametrize("kind, first", [("limit", "Manage usage"), ("signin", "Open Cloud AI"),
-                                         ("model", "Open Cloud AI")])
+def test_a_model_that_is_missing_leads_to_the_page_about_it(ui, wait_for):
+    overlay, opened = Overlay(ui.ctx, ui.desktop), []
+    overlay.cleanupWanted.connect(lambda: opened.append(True))
+    ui.llm.error = LLMError("x", kind="missing", short="The AI model isn't installed")
+    _dictate(ui)
+    wait_for(lambda: "isn't installed" in overlay.tag._text.text())
+    assert _buttons(overlay.tag) == ["Open AI cleanup"]
+    _press(overlay.tag, "Open AI cleanup")
+    assert opened
+
+
+@pytest.mark.parametrize("kind, first", [("limit", "Manage usage"), ("signin", "Open AI cleanup"),
+                                         ("model", "Open AI cleanup")])
 def test_cloud_trouble_comes_with_a_way_out(ui, wait_for, monkeypatch, kind, first):
     overlay, opened = Overlay(ui.ctx, ui.desktop), []
     tag = overlay.tag
     monkeypatch.setattr(QDesktopServices, "openUrl", lambda url: opened.append(url.toString()))
-    overlay.cloudWanted.connect(lambda: opened.append("Cloud AI"))
-    ui.config.style_ai = {"general": "chatgpt"}
+    overlay.cleanupWanted.connect(lambda: opened.append("AI cleanup"))
+    ui.config.ai = "chatgpt"
     ui.cloud.error = LLMError("x", kind=kind, short="ChatGPT said no", link="https://example.com/u")
     _dictate(ui)
     wait_for(lambda: "said no" in tag._text.text())
     assert tag._text.text() == "ChatGPT said no. Pasted your exact words."
     assert _buttons(tag) == [first, "Use this PC's AI"]
     _press(tag, first)
-    assert opened == ["https://example.com/u" if kind == "limit" else "Cloud AI"]
+    assert opened == ["https://example.com/u" if kind == "limit" else "AI cleanup"]
 
     _dictate(ui)
     wait_for(lambda: "said no" in tag._text.text() and tag.isVisible())
@@ -447,7 +458,7 @@ def settings(ui, monkeypatch):
 
     ui.config.save()
     ui.told = []
-    for name in ("llmChanged", "sttChanged", "hotkeyChanged", "outputChanged", "themeChanged",
+    for name in ("sttChanged", "hotkeyChanged", "outputChanged", "themeChanged",
                  "microphoneChanged"):
         getattr(ui.bus, name).connect(lambda *_a, name=name: ui.told.append(name))
 
@@ -461,14 +472,11 @@ def settings(ui, monkeypatch):
 
 def test_saving_settings_keeps_values_the_page_does_not_know(ui, settings):
     ui.config.stt.model, ui.config.theme = "distil-small.en", "sepia"
-    ui.config.llm.timeout_s, ui.config.llm.temperature = 900, 0.123
+    ui.config.output.paste_delay_ms = 5000
     before = ui.config.model_dump()
     page = settings()
-    page._temperature.setValue(0.12)  # what a box with two decimals shows
     page._save()
-    after = ui.config.model_dump()
-    assert before["llm"].pop("temperature") == 0.123 and after["llm"].pop("temperature") == 0.12
-    assert after == before
+    assert ui.config.model_dump() == before
 
 
 def test_only_what_changed_is_applied(ui, settings):
@@ -487,42 +495,19 @@ def test_only_what_changed_is_applied(ui, settings):
 
 def test_settings_that_cannot_work_are_not_saved(ui, settings):
     page = settings()
-    page._model.setText("  ")
+    page._hotkey._value = "<nonsense>"
     page._pasteDelay.setValue(999)
     page._save()
     assert ui.told == [] and ui.config.output.paste_delay_ms != 999
 
 
-@pytest.mark.parametrize("error, message", [
-    (None, "It works. A short cleanup took 0.0 seconds."),
-    (LLMError("The AI model 'x' isn't installed in Ollama."),
-     "The AI model 'x' isn't installed in Ollama."),
-    (ValueError("bad address"), "That didn't work: bad address")])
-def test_the_ai_test_shows_its_result(ui, settings, monkeypatch, wait_for, error, message):
-    from larkyn.ui.pages import settings as module
-
-    asked = []
-    ui.llm.error = error
-    monkeypatch.setattr(module, "build_llm", lambda llm: asked.append(llm.model) or ui.llm)
-    page = settings()
-    page._model.setText("unsaved-model")
-    page._testBtn.click()
-    assert not page._testBtn.isEnabled()
-    wait_for(page._testBtn.isEnabled)
-    assert page._testResult.text() == message
-    assert asked == ["unsaved-model"] and ui.config.llm.model != "unsaved-model"
-
-
 def test_scrolling_the_page_changes_no_number(ui, settings, qt_app):
-    page = settings()
-    page.show()
-    for box in (page._timeout, page._temperature):
-        before = box.value()
-        qt_app.sendEvent(box, QWheelEvent(
-            QPointF(5, 5), QPointF(5, 5), QPoint(), QPoint(0, 120), Qt.NoButton, Qt.NoModifier,
-            Qt.NoScrollPhase, False))
-        assert box.value() == before
-    page.hide()
+    box = settings()._pasteDelay
+    before = box.value()
+    qt_app.sendEvent(box, QWheelEvent(
+        QPointF(5, 5), QPointF(5, 5), QPoint(), QPoint(0, 120), Qt.NoButton, Qt.NoModifier,
+        Qt.NoScrollPhase, False))
+    assert box.value() == before
 
 
 @pytest.fixture

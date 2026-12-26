@@ -151,7 +151,7 @@ class OllamaNativeProvider(LLMProvider):
             if not self._local:
                 return LLMError(
                     f"Can't reach Ollama at {self._base}. Check that it is running there and "
-                    "that the address in Settings is right.",
+                    "that the address under AI cleanup is right.",
                     short="Can't reach Ollama",
                 )
             return LLMError(

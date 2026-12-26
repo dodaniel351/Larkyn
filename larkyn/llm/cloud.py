@@ -1,7 +1,7 @@
 """What the cloud services for AI cleanup have in common.
 
-The words of a dictation go to a service only if the user has connected it and chosen
-it for that writing style. The recording itself never leaves this PC.
+The words of a dictation go to a service only if the user has connected it and it is the
+one in use. The recording itself never leaves this PC.
 
 The services' own libraries are only loaded when one of them is used, so Larkyn starts
 just as fast for everybody else.
@@ -63,7 +63,7 @@ class CloudService(LLMProvider):
 
     # --- what can go wrong --------------------------------------------------
     def wants_sign_in(self) -> LLMError:
-        return LLMError(f"{self.name} needs you to sign in again, under Cloud AI.",
+        return LLMError(f"{self.name} needs you to sign in again, under AI cleanup.",
                         kind="signin", short=f"{self.name} needs you to sign in again")
 
     def used_up(self) -> LLMError:
@@ -92,7 +92,7 @@ class CloudService(LLMProvider):
             return self.no_such_model()
         if status == 400:  # what is asked is always the same, except for the model
             return LLMError(f"{self.name} refused the request. Another model may work: choose "
-                            "one under Cloud AI.", kind="model",
+                            "one under AI cleanup.", kind="model",
                             short=f"{self.name} refused the request")
         if status in (503, 529):
             return LLMError(f"{self.name} is too busy right now. Try again.",
@@ -102,7 +102,7 @@ class CloudService(LLMProvider):
 
     def no_such_model(self) -> LLMError:
         return LLMError(f"{self.name} doesn't offer this model to you. Choose another one under "
-                        "Cloud AI.", kind="model", short=f"{self.name} doesn't offer this model")
+                        "AI cleanup.", kind="model", short=f"{self.name} doesn't offer this model")
 
     def declined(self) -> LLMError:
         return LLMError(f"{self.name} declined to clean this up.",
@@ -168,7 +168,7 @@ class KeyService(CloudService):
         return ""
 
     def wants_sign_in(self) -> LLMError:
-        return LLMError(f"{self.name} didn't accept the API key. Check it under Cloud AI.",
+        return LLMError(f"{self.name} didn't accept the API key. Check it under AI cleanup.",
                         kind="signin", short=f"{self.name} didn't accept the API key")
 
     def _get_client(self):

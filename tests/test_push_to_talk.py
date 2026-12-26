@@ -501,13 +501,39 @@ def test_turning_cleanup_on_starts_ollama_if_it_may(rig, allowed):
     assert r.llm.started == allowed and r.llm.held == allowed
 
 
+@pytest.mark.parametrize("model, let_go", [("another-model", True), ("gemma4:e2b-it-qat", False)])
+def test_a_model_that_was_replaced_while_it_was_loading(rig, model, let_go):
+    r, new = rig(), fakes.FakeLLM("Hello again.")
+    r.llm.loading.clear()
+    r.orch.warm_ai()
+    old = r.orch._loading[THIS_PC]
+    r.cfg.llm.model = model
+    r.orch.set_llm_provider(new)
+    r._wait_for(lambda: new.held)
+    r.llm.loading.set()
+    old.join(5)
+    # The same model must not be let go, because the new connection needs it.
+    assert r.llm.released == (2 if let_go else 1) and new.held
+
+
+def test_the_old_connection_is_let_go_before_the_new_one_loads(rig):
+    """Both can be to the same model, which would then be dropped after 5 minutes."""
+    r, order, new = rig(), [], fakes.FakeLLM("Hello again.")
+    release, warm = r.llm.release, new.warm
+    r.llm.release = lambda: (time.sleep(0.05), release(), order.append("old"))
+    new.warm = lambda *args: (order.append("new"), warm(*args))
+    r.orch.set_llm_provider(new)
+    r._wait_for(lambda: new.held)
+    assert order == ["old", "new"] and r.dictate().rewritten == "Hello again."
+
+
 # --- cloud services -------------------------------------------------------------
 @pytest.fixture
 def cloud(rig):
     """Emails go to ChatGPT, everything else stays on this PC."""
     r = rig(services=(fakes.FakeService(), fakes.FakeService("claude", "Claude")))
     r.cloud, r.other = r.orch.services.values()
-    r.cfg.style_ai = {"email": "chatgpt"}
+    r.cfg.ai, r.cfg.style_ai = "chatgpt", dict.fromkeys(["general", "chat"], THIS_PC)
     r.orch.set_profile("auto")
     r._wait_for(lambda: r.llm.held and r.cloud.held)
     return r
@@ -526,8 +552,9 @@ def test_each_style_goes_to_its_own_ai(cloud):
 
 
 def test_patient_details_never_go_to_a_cloud_service(cloud):
-    cloud.cfg.style_ai = {"clinical": "chatgpt"}  # not possible in the window, but in the file
     cloud.orch.set_profile("clinical")
+    assert cloud.dictate().rewritten == "Hello world."
+    cloud.cfg.style_ai = {"clinical": "chatgpt"}  # not possible in the window, but in the file
     assert cloud.dictate().rewritten == "Hello world."
     cloud._wait_for(lambda: not cloud.cloud.held)
     assert cloud.cloud.asked == 0
@@ -549,7 +576,7 @@ def test_only_what_is_needed_is_kept_ready(cloud):
 
     cloud.orch.set_profile("email")
     cloud._wait_for(lambda: held() == (False, True, False))
-    cloud.cfg.style_ai["email"] = "claude"
+    cloud.cfg.ai = "claude"
     cloud.orch.prepare_ai()
     cloud._wait_for(lambda: held() == (False, False, True))
     cloud.orch.set_profile("auto")
@@ -570,7 +597,7 @@ def test_the_chosen_model_is_used(cloud):
 
 
 def test_a_service_that_is_gone_from_larkyn(cloud):
-    cloud.cfg.style_ai = {"general": "some-old-service"}
+    cloud.cfg.ai, cloud.cfg.style_ai = "some-old-service", {}
     assert cloud.dictate().rewritten == "Hello world."
 
 

@@ -302,7 +302,8 @@ def test_letting_go_ends_the_program_also_while_it_starts(signed_in):
     process, start = signed_in._program._process, time.monotonic()
     signed_in.release()
     starting.join(5)
-    assert process.poll() is not None and time.monotonic() - start < 3
+    process.wait(3)  # Windows takes a moment to end it
+    assert time.monotonic() - start < 3
     assert problems and signed_in._program is None
 
 

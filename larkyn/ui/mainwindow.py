@@ -1,5 +1,5 @@
-"""The window behind the panel: all dictations, words, writing styles and
-settings. Closing it hides it; Larkyn keeps running in the tray."""
+"""The window behind the panel: all dictations, words, writing styles, AI cleanup
+and settings. Closing it hides it; Larkyn keeps running in the tray."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from qfluentwidgets import FluentIcon, FluentWindow, NavigationItemPosition
 from larkyn.ui.context import UiContext
 from larkyn.ui.icons import app_icon
 from larkyn.ui.pages.about import AboutPage
-from larkyn.ui.pages.cloud import CloudPage
+from larkyn.ui.pages.cleanup import CleanupPage
 from larkyn.ui.pages.history import HistoryPage
 from larkyn.ui.pages.profiles import ProfilesPage
 from larkyn.ui.pages.settings import SettingsPage
@@ -26,14 +26,14 @@ class MainWindow(FluentWindow):
         self._dictations = HistoryPage(ctx, self)
         self._words = VocabularyPage(ctx, self)
         self._styles = ProfilesPage(ctx, self)
-        self._cloud = CloudPage(ctx, self)
+        self._cleanup = CleanupPage(ctx, self)
         self._settings = SettingsPage(ctx, self)
         self._about = AboutPage(ctx, self)
 
         self.addSubInterface(self._dictations, FluentIcon.HISTORY, "Dictations")
         self.addSubInterface(self._words, FluentIcon.DICTIONARY, "Words")
         self.addSubInterface(self._styles, FluentIcon.EDIT, "Writing styles")
-        self.addSubInterface(self._cloud, FluentIcon.CLOUD, "Cloud AI")
+        self.addSubInterface(self._cleanup, FluentIcon.ROBOT, "AI cleanup")
         bottom = NavigationItemPosition.BOTTOM
         self.addSubInterface(self._settings, FluentIcon.SETTING, "Settings", position=bottom)
         self.addSubInterface(self._about, FluentIcon.INFO, "About", position=bottom)
@@ -48,8 +48,9 @@ class MainWindow(FluentWindow):
     def show_words(self) -> None:
         self._show(self._words)
 
-    def show_cloud(self) -> None:
-        self._show(self._cloud)
+    def show_cleanup(self) -> None:
+        self._cleanup.follow()
+        self._show(self._cleanup)
 
     def show_settings(self) -> None:
         self._show(self._settings)

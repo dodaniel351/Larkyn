@@ -21,6 +21,9 @@ from larkyn.llm.cloud import CloudService
 from larkyn.prompt.profiles import all_profiles, get_profile
 
 
+SAME = ""  # a writing style is cleaned up by the same AI as the others
+
+
 class SignalBus(QObject):
     profileChanged = Signal(str)    # profile key
     profilesEdited = Signal()       # custom profile set changed
@@ -70,32 +73,58 @@ class UiContext:
                 *((key, profile.name) for key, profile in profiles.items()),
                 (EXACT, "My exact words")]
 
-    # --- who cleans up what -------------------------------------------------
+    # --- who cleans up ------------------------------------------------------
     @property
     def services(self) -> dict[str, CloudService]:
         return self.orchestrator.services
 
-    def ais(self, style: str) -> list[tuple[str, str]]:
-        """(key, name) of everything that can clean up a writing style."""
-        chosen = self.config.style_ai.get(style, THIS_PC)
-        cloud = [] if style in ONLY_ON_THIS_PC else [
-            (key, service.name if service.connected else f"{service.name} (not connected)")
-            for key, service in self.services.items() if service.connected or key == chosen]
-        return [(THIS_PC, "This PC"), *cloud, (EXACT, "My exact words")]
+    @property
+    def ai(self) -> str:
+        """Who cleans up: THIS_PC, a cloud service, or EXACT for nobody."""
+        if self.config.output.raw_mode:
+            return EXACT
+        return self.config.ai if self.config.ai in self.services else THIS_PC
 
-    def set_ai(self, styles: list[str], ai: str) -> None:
-        for style in styles:
-            if ai in (THIS_PC, EXACT) or style not in ONLY_ON_THIS_PC:
-                self.config.set_ai_for(style, ai)
-        self.config.save()
-        self.orchestrator.prepare_ai()
+    def use_ai(self, ai: str) -> None:
+        if ai == EXACT:
+            self.set_style(EXACT)
+            return
+        self.config.ai = ai
+        if ai != THIS_PC:
+            self.config.cloud_service = ai
+        if self.config.output.raw_mode:
+            self.set_style(self.orchestrator.profile_key)  # the one from before
+        else:
+            self._changed_ai()
 
-    def stop_using(self, service: str) -> list[str]:
-        """The user has signed out of a service. Returns the styles that used it."""
-        styles = [style for style, ai in self.config.style_ai.items() if ai == service]
+    def stop_using(self, service: str) -> None:
+        """The user is signing out of a service, so the AI on this PC takes over."""
         self.config.cloud_models.pop(service, None)
-        self.set_ai(styles, THIS_PC)
-        return styles
+        if self.config.ai == service:
+            self.config.ai = THIS_PC
+        self._changed_ai()
+
+    def ais(self, style: str) -> list[tuple[str, str]]:
+        """(key, name) of everything that can clean up a single writing style."""
+        here, service = "The AI on this PC", self.services.get(self.config.ai)
+        if service is None:
+            choices = [(SAME, here)]
+        elif style in ONLY_ON_THIS_PC:
+            choices = [(THIS_PC, here)]
+        else:
+            choices = [(SAME, service.name), (THIS_PC, here)]
+        return [*choices, (EXACT, "My exact words")]
+
+    def set_ai_for(self, style: str, ai: str) -> None:
+        if ai == SAME:
+            self.config.style_ai.pop(style, None)
+        else:
+            self.config.style_ai[style] = ai
+        self._changed_ai()
+
+    def _changed_ai(self) -> None:
+        self.config.save()
+        self.orchestrator.prepare_ai(start_server=self.config.llm.start_ollama)
 
     def set_model(self, service: str, model: str) -> None:
         self.config.cloud_models[service] = model

@@ -342,7 +342,9 @@ class Tether:
             raise error
 
     def end(self) -> None:
-        if self._job:
-            _kernel32.TerminateJobObject(self._job, 1)
-            _kernel32.CloseHandle(self._job)
-            self._job = None
+        # Two threads can want this at once. Closing a handle twice could close somebody
+        # else's, because Windows uses the numbers again.
+        job, self._job = self._job, None
+        if job:
+            _kernel32.TerminateJobObject(job, 1)
+            _kernel32.CloseHandle(job)

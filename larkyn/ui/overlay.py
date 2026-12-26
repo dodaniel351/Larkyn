@@ -273,8 +273,7 @@ _WORKING = (PipelineState.TRANSCRIBING, PipelineState.REWRITING, PipelineState.S
 
 
 class Overlay(QObject):
-    settingsWanted = Signal()
-    cloudWanted = Signal()
+    cleanupWanted = Signal()  # the page about it
 
     def __init__(self, ctx: UiContext, desktop=win) -> None:
         super().__init__()
@@ -401,19 +400,17 @@ class Overlay(QObject):
         """Why there is no clean version, and what the user can do about it."""
         orch, kind = self._orch, session.problem_kind
         again = lambda: orch.clean_up(session, here=session.asked == THIS_PC)  # noqa: E731
-        here = ("Use this PC's AI", lambda: orch.clean_up(session, here=True))
+        here = [] if session.asked == THIS_PC else [
+            ("Use this PC's AI", lambda: orch.clean_up(session, here=True))]
         if kind == "offline":
             return "Cleanup is off", [("Start Ollama and retry", again, True)]
         if kind in ("slow", "error"):
-            cloud = session.asked != THIS_PC
-            return session.problem, [("Try again", again, True), *([here] if cloud else [])]
-        if kind == "missing":
-            return session.problem, [("Open settings", self.settingsWanted.emit, True)]
+            return session.problem, [("Try again", again, True), *here]
         if kind == "limit":
             usage = lambda: QDesktopServices.openUrl(QUrl(session.problem_link))  # noqa: E731
-            return session.problem, [("Manage usage", usage, True), here]
-        if kind in ("signin", "model"):
-            return session.problem, [("Open Cloud AI", self.cloudWanted.emit, True), here]
+            return session.problem, [("Manage usage", usage, True), *here]
+        if kind in ("missing", "signin", "model"):
+            return session.problem, [("Open AI cleanup", self.cleanupWanted.emit, True), *here]
         return session.problem, []
 
     def _on_finished(self, session: Session) -> None:

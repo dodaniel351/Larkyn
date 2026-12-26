@@ -237,8 +237,12 @@ class Orchestrator(QObject):
         old, self._llm = self._llm, llm
         self._server_broken = False
         self._loading.pop(THIS_PC, None)  # that was the old one
-        threading.Thread(target=old.release, daemon=True).start()
-        self.warm_ai()
+
+        def change() -> None:  # in this order, as both can have the same model
+            old.release()
+            self.warm_ai()
+
+        threading.Thread(target=change, daemon=True).start()
 
     def set_transcriber(self, transcriber: Transcriber) -> None:
         """Swap the STT backend (e.g. after Whisper settings change)."""
@@ -331,7 +335,8 @@ class Orchestrator(QObject):
                     self._server_broken = True
                     raise
                 llm.warm(prefix, params)
-            if ai not in self._in_use() | {job.ai for job in list(self._waiting)}:
+            if ai not in self._in_use() | {job.ai for job in list(self._waiting)} or (
+                    ai == THIS_PC and params.model != self._config.llm.model):
                 llm.release()  # the user chose another one meanwhile
         except LLMError as exc:
             if ai == THIS_PC:
@@ -580,9 +585,10 @@ class Orchestrator(QObject):
             log.warning("Could not paste (%s)", type(exc).__name__)
             session.delivery = Delivery.KEPT.value
             session.problem, session.problem_kind = "Another app is blocking the clipboard", "clipboard"
+        ai = "" if job.ai == THIS_PC else job.ai
         log.info("Dictation %s: %.1f s of speech, %d words | recognition %.2f s, cleanup %.2f s%s, "
                  "output %.2f s", session.delivery, job.seconds, len(raw.split()), t1 - t0, t2 - t1,
-                 "".join(f" ({note})" for note in (job.ai, session.problem_kind) if note),
+                 "".join(f" ({note})" for note in (ai, session.problem_kind) if note),
                  time.perf_counter() - t3)
         self.finished.emit(session)
 
@@ -659,7 +665,7 @@ class Orchestrator(QObject):
                 session.problem, session.problem_kind = why, "rejected"
             else:
                 session.rewritten = clean
-                session.model = "/".join(filter(None, (job.ai, params.model)))
+                session.model = f"{job.ai}/{params.model}" if service else params.model
                 session.problem = session.problem_kind = session.problem_link = ""
 
     @staticmethod

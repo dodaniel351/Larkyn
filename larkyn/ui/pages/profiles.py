@@ -1,7 +1,7 @@
 """Writing styles page: choose one, read the built-in ones, make your own.
 
-The styles differ in what the AI is told. Which AI that is can be chosen on the Cloud AI
-page. Built-ins are read-only. Custom styles are stored in config as "custom_profiles".
+The styles differ in what the AI is told. Which AI that is can be chosen on the AI
+cleanup page. Built-ins are read-only. Custom styles are stored in config as "custom_profiles".
 """
 
 from __future__ import annotations

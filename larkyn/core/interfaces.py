@@ -87,7 +87,7 @@ class Session:
     delivery: str = Delivery.PASTED.value
     problem: str = ""       # why the exact words were used instead of a rewrite
     problem_kind: str = ""  # as in LLMError, or rejected | skipped | clipboard
-    asked: str = ""         # who was asked for a cleanup last; "" is the AI on this PC
+    asked: str = ""         # who was asked for a cleanup last, as in config.py
     problem_link: str = ""  # the page where the user can do something about it
 
 

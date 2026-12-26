@@ -7,7 +7,7 @@ you're in. It takes out the filler words and fixes the grammar, or gives you you
 words if you prefer.
 
 Everything runs on your machine, without telemetry or analytics. Your words only leave it
-if you connect a [cloud AI](#cloud-ai-optional) and choose it for a writing style.
+if you choose a [cloud AI](#cloud-ai-optional) for the cleanup.
 
 ![The voice line under a note, and the panel by the clock](docs/screenshot.png)
 
@@ -27,8 +27,8 @@ if you connect a [cloud AI](#cloud-ai-optional) and choose it for a writing styl
 - **Writing styles that match the app.** An email in Outlook or Gmail, a chat message in
   Teams or Slack, general text everywhere else. Or choose one yourself: Technical,
   Meeting Notes, Executive Summary, Clinical, IT Operations, or a style of your own.
-- **A cloud AI you already pay for, if you like.** ChatGPT, Claude, Gemini or Grok can
-  clean up the writing styles you choose, for example only emails.
+- **A cloud AI you already pay for, if you like.** ChatGPT, Claude, Gemini or Grok can do
+  the cleanup instead of the AI on your PC.
 - **Your own words.** Names, products and abbreviations are spelled your way, also when
   Whisper mishears them.
 - **Spoken commands.** "New paragraph", "new line", "bullet point", "heading …",
@@ -39,7 +39,7 @@ if you connect a [cloud AI](#cloud-ai-optional) and choose it for a writing styl
 - **Fast.** On a GeForce RTX 5080, a 17-second dictation is cleaned up and pasted about
   0.7 seconds after you let go, or 0.3 seconds for your exact words. The AI model stays
   in memory while Larkyn runs, so the first dictation after a break is just as quick.
-  (Settings can change that.) Without an NVIDIA card everything still works, but slower.
+  Without an NVIDIA card everything still works, but slower.
 
 ## Install (end users)
 
@@ -72,14 +72,25 @@ perhaps behind the **^** arrow. The first start downloads the speech model (~1.6
 time). Then click into any text box, **hold `Ctrl+Alt+Space`, talk, let go**, and the text
 appears at your cursor.
 
-Click the icon and choose **Words and settings** to pick another hotkey or to check the
-AI with **Test it**.
+Click the icon and choose **Words and settings** to pick another hotkey. The window that
+opens also has the page **AI cleanup**, where **Test it** checks the AI.
+
+## Who cleans up
+
+The **AI cleanup** page (also in the menu of the tray icon) has one choice to make, and then
+shows only what belongs to it. A line below the choice always says what is in use.
+
+- **On this PC:** private and fastest. It needs Ollama and the model from the steps above.
+- **In the cloud:** an AI you already pay for. You connect it once, and from then on it cleans
+  up what you dictate.
+- **Off:** you get your exact words. That's the same as the writing style "My exact words".
+
+Under **More options** you can choose something else for single writing styles, for example
+your exact words for chat messages.
 
 ## Cloud AI (optional)
 
-Larkyn cleans up your words on your PC, which is the fastest and most private way. On the
-**Cloud AI** page you can connect an AI you already pay for and choose which writing styles
-it cleans up. It often writes better, but takes a second or two longer.
+A cloud AI often writes better than the one on your PC, but takes a second or two longer.
 
 > ⚠️ **A cloud AI isn't private.** With the AI on your PC, nothing you dictate leaves it. A
 > cloud AI gets the text of your dictations and your list of words. The company can store them
@@ -96,7 +107,8 @@ How you connect it depends on what each company allows:
 | **Gemini** | An API key | Google lets [only a few apps](https://aistudio.google.com/docs/google-ai-plan-in-other-apps) use a Gemini plan directly. But Google AI Pro and Ultra include [API credits](https://aistudio.google.com/learn/claim-google-ai-plan-credits-in-ai-studio) every month, and those work here. |
 
 - **What is sent:** the text of a dictation, your list of words, and the instructions for the
-  writing style. Never the recording, and nothing at all for the styles you keep on your PC.
+  writing style. Never the recording, and nothing at all for the styles you keep on your PC
+  under **More options**.
 - **Not for patient details.** None of these plans comes with an agreement that covers them
   (a BAA), so Clinical Documentation always stays on your PC. Keep patient details out of
   the styles that use a cloud AI.
@@ -106,7 +118,7 @@ How you connect it depends on what each company allows:
   billing is free, but then Google may read what you send and use it to improve its products.
 - **Sign-ins and keys** are encrypted for your Windows account, in
   `%APPDATA%\Larkyn\accounts.dat`. Grok Build keeps its own in `%APPDATA%\Larkyn\grok`.
-  Signing out on the Cloud AI page deletes them.
+  Signing out on the AI cleanup page deletes them.
 
 ## Run from source (developers)
 
@@ -135,8 +147,8 @@ ISCC.exe installer\larkyn.iss                            # dist\installer\Larkyn
 ## Configuration
 
 Config and data live in `%APPDATA%\Larkyn\` (`config.json`, `history.db`,
-`larkyn.log`, `accounts.dat`). Everything is editable from the in-app **Settings** page; changes
-apply live. Default model configuration:
+`larkyn.log`, `accounts.dat`). Everything is editable in the app, on the pages **AI cleanup**
+and **Settings**; changes apply live. Default configuration of the AI on your PC (`llm`):
 
 ```json
 {
@@ -159,11 +171,11 @@ apply live. Default model configuration:
   runs. `30m` or `5m` frees it after a break; loading it again takes about 4 seconds.
 - `start_ollama`: start Ollama when it's needed and isn't running.
 
-Who cleans up which writing style is in `style_ai`, for example
-`{"email": "chatgpt", "chat": "exact"}`. Styles that aren't listed use the AI on your PC.
+Who cleans up is in `ai`: `this_pc`, `chatgpt`, `claude`, `gemini` or `grok`. Writing styles
+that differ from that are in `style_ai`, for example `{"email": "this_pc", "chat": "exact"}`.
 
-Switching to another model or server is a Settings change — no code edits. If the file is
-damaged, Larkyn keeps a copy beside it and tells you.
+Switching to another model or server needs no code edits. If the file is damaged, Larkyn
+keeps a copy beside it and tells you.
 
 ## Architecture
 
@@ -203,7 +215,8 @@ Dictation pasted: 7.7 s of speech, 24 words | recognition 0.25 s, cleanup 0.31 s
 - **"Usage limit reached":** your plan or credits for that cloud AI are used up for now.
   **Manage usage** shows when they come back.
 - **"Grok Build is too old":** Larkyn needs version 2 or later. Install it from
-  [xAI's page](https://docs.grok.com/build/overview), then sign in again on the Cloud AI page.
+  [xAI's page](https://docs.grok.com/build/overview), then sign in again on the AI cleanup
+  page.
 
 ## Tests
 

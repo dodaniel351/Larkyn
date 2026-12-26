@@ -68,13 +68,13 @@ class OpenAIProvider(LLMProvider):
         except APIConnectionError as exc:
             raise LLMError(
                 f"Can't reach the AI endpoint at {self._endpoint}. "
-                "Check that the server is running and the endpoint in Settings is correct.",
+                "Check that the server is running and the address under AI cleanup is right.",
                 short="Can't reach the AI server",
             ) from exc
         except NotFoundError as exc:
             raise LLMError(
                 f"The AI model '{params.model}' isn't available at {self._endpoint}. "
-                "Check the model name in Settings (for Ollama, pull it first: "
+                "Check the model name under AI cleanup (for Ollama, pull it first: "
                 f"ollama pull {params.model}).",
                 kind="missing", short="The AI model isn't available",
             ) from exc

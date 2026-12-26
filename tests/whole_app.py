@@ -1,5 +1,5 @@
 """The whole app, with stand-ins for the keyboard, the microphone, the models and the
-desktop: start it, open the big window, dictate, and quit from the tray menu.
+desktop: start it, open two pages of the big window, dictate, and quit from the tray menu.
 
 test_app.py runs this in a process of its own, since there can be only one QApplication.
 """
@@ -47,6 +47,7 @@ def use_it():
         stubborn.show()
         QTimer.singleShot(100, menu["Quit Larkyn"].trigger)
 
+    menu["AI cleanup"].trigger()
     menu["Dictations"].trigger()
     tray._orch.finished.connect(leave)
     tray._orch.on_hotkey_down()

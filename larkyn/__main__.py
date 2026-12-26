@@ -198,8 +198,7 @@ def main() -> int:
     tray = TrayController(ctx, panel, window, on_quit=lambda: app.exit(0))
     panel.dictationsWanted.connect(lambda: window().show_dictations())
     panel.settingsWanted.connect(lambda: window().show_settings())
-    overlay.settingsWanted.connect(lambda: window().show_settings())
-    overlay.cloudWanted.connect(lambda: window().show_cloud())
+    overlay.cleanupWanted.connect(lambda: window().show_cleanup())
     server = answer_new_launches(panel)
 
     # --- hotkey -----------------------------------------------------------------

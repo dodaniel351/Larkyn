@@ -2,6 +2,7 @@
 
 import subprocess
 import sys
+import threading
 import time
 
 from larkyn import programs, win
@@ -73,6 +74,21 @@ def test_ending_a_program_also_ends_what_it_started(wait_for):
     tether.end()  # once more does no harm
     assert parent.wait(5) is not None
     wait_for(lambda: not _runs(child))
+
+
+def test_two_threads_ending_a_program_close_its_handle_once(monkeypatch):
+    close, closed = win._kernel32.CloseHandle, []
+    monkeypatch.setattr(win._kernel32, "CloseHandle", lambda job: (closed.append(job), close(job)))
+    for _ in range(6):  # it takes some luck to have both at the same moment
+        program = programs.start([PYTHON, "-S", "-c", "import time; time.sleep(60)"])
+        tether, both = win.Tether(program), threading.Barrier(2)
+        threads = [threading.Thread(target=lambda: (both.wait(5), tether.end())) for _ in "ab"]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(5)
+        assert program.wait(5) is not None and len(closed) == 1
+        closed.clear()
 
 
 def test_programs_end_with_larkyn_even_if_it_crashes(wait_for):
