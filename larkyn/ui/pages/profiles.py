@@ -1,7 +1,7 @@
-"""Profiles page — view built-in writing profiles, manage custom ones.
+"""Writing styles page: choose one, read the built-in ones, make your own.
 
-All profiles use the same model; they differ only in prompt guidance. Built-ins
-are read-only; custom profiles are stored in config and editable here.
+All styles use the same model; they differ only in what it is told. Built-ins are
+read-only. Custom styles are stored in config as "custom_profiles".
 """
 
 from __future__ import annotations
@@ -12,23 +12,25 @@ from PySide6.QtWidgets import QHBoxLayout, QListWidgetItem, QVBoxLayout, QWidget
 from qfluentwidgets import (
     BodyLabel,
     CaptionLabel,
+    ComboBox,
     FluentIcon,
-    InfoBar,
-    InfoBarPosition,
     LineEdit,
     ListWidget,
     PrimaryPushButton,
     PushButton,
+    StrongBodyLabel,
     TextEdit,
     TitleLabel,
 )
 
+from larkyn.config import AUTO_PROFILE
 from larkyn.prompt.profiles import BUILTIN_PROFILES, all_profiles
-from larkyn.ui.context import UiContext
+from larkyn.ui.context import EXACT, UiContext
+from larkyn.ui.pages.common import fill, say
 
 
 def _slug(name: str) -> str:
-    return re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_") or "custom"
+    return re.sub(r"\W+", "_", name.lower()).strip("_") or "custom"
 
 
 class ProfilesPage(QWidget):
@@ -41,10 +43,23 @@ class ProfilesPage(QWidget):
         root = QVBoxLayout(self)
         root.setContentsMargins(36, 28, 36, 28)
         root.setSpacing(12)
-        root.addWidget(TitleLabel("Writing profiles"))
-        root.addWidget(BodyLabel(
-            "Profiles change how your speech is rewritten — same model, different instructions."
-        ))
+        root.addWidget(TitleLabel("Writing styles"))
+
+        choice = QHBoxLayout()
+        choice.setSpacing(12)
+        choice.addWidget(StrongBodyLabel("Use"))
+        self._inUse = ComboBox()
+        self._inUse.setMinimumWidth(240)
+        self._inUse.currentIndexChanged.connect(lambda i: ctx.set_style(self._inUse.itemData(i)))
+        choice.addWidget(self._inUse)
+        choice.addStretch(1)
+        root.addLayout(choice)
+        intro = BodyLabel(
+            "“Match the app” writes an email in Outlook or Gmail, a chat message in Teams or "
+            "Slack, and general text everywhere else. “My exact words” leaves out the AI and "
+            "is the fastest.")
+        intro.setWordWrap(True)
+        root.addWidget(intro)
 
         body = QHBoxLayout()
         body.setSpacing(16)
@@ -67,32 +82,38 @@ class ProfilesPage(QWidget):
         right = QVBoxLayout()
         right.setSpacing(8)
         self._nameEdit = LineEdit()
-        self._nameEdit.setPlaceholderText("Profile name")
+        self._nameEdit.setPlaceholderText("Name")
         right.addWidget(self._nameEdit)
         self._badge = CaptionLabel("")
         right.addWidget(self._badge)
         self._guidance = TextEdit()
         self._guidance.setPlaceholderText(
-            "Guidance appended to the base rewriting prompt, e.g.\n"
-            "“Write as a friendly Slack message. Keep it casual and brief.”"
+            "Tell the AI how to write, for example:\n"
+            "“Write a friendly message to a patient. Use simple words and short sentences.”"
         )
         right.addWidget(self._guidance, 1)
-        self._saveBtn = PrimaryPushButton(FluentIcon.SAVE, "Save profile")
+        self._saveBtn = PrimaryPushButton(FluentIcon.SAVE, "Save style")
         self._saveBtn.clicked.connect(self._save)
         right.addWidget(self._saveBtn)
         body.addLayout(right, 3)
 
         root.addLayout(body, 1)
+        for signal in (ctx.bus.profileChanged, ctx.bus.rawModeChanged, ctx.bus.profilesEdited):
+            signal.connect(lambda *_: self._show_in_use())
+        self._show_in_use()
         self._reload()
 
     # ------------------------------------------------------------------
+    def _show_in_use(self) -> None:
+        fill(self._inUse, self._ctx.styles(), self._ctx.style)
+
     def _reload(self, select_key: str | None = None) -> None:
         profiles = all_profiles(self._ctx.config.custom_profiles)
         self._keys = list(profiles.keys())
         self._list.blockSignals(True)
         self._list.clear()
         for key in self._keys:
-            suffix = "" if key in BUILTIN_PROFILES else "   (custom)"
+            suffix = "" if key in BUILTIN_PROFILES else "   (yours)"
             self._list.addItem(QListWidgetItem(profiles[key].name + suffix))
         self._list.blockSignals(False)
         row = self._keys.index(select_key) if select_key in self._keys else 0
@@ -105,22 +126,18 @@ class ProfilesPage(QWidget):
         profile = all_profiles(self._ctx.config.custom_profiles)[key]
         builtin = key in BUILTIN_PROFILES
         self._nameEdit.setText(profile.name)
-        self._guidance.setPlainText(profile.guidance)
+        self._guidance.setPlainText(
+            profile.guidance or ("Clean, natural writing without a special form." if builtin else ""))
         self._nameEdit.setReadOnly(builtin)
         self._guidance.setReadOnly(builtin)
         self._saveBtn.setEnabled(not builtin)
         self._delBtn.setEnabled(not builtin)
-        self._badge.setText(
-            "Built-in profile (read-only)." if builtin
-            else "Custom profile — edit freely."
-        )
+        self._badge.setText("Built in, can't be changed" if builtin else "Your own style")
 
     def _add(self) -> None:
-        base = "My profile"
-        key = _slug(base)
-        n = 2
-        existing = set(BUILTIN_PROFILES) | set(self._ctx.config.custom_profiles)
-        while key in existing:
+        base = "My style"
+        key, n = _slug(base), 2
+        while key in self._keys:
             key = _slug(f"{base} {n}")
             n += 1
         self._ctx.config.custom_profiles[key] = ""
@@ -128,43 +145,35 @@ class ProfilesPage(QWidget):
         self._ctx.bus.profilesEdited.emit()
         self._reload(select_key=key)
         self._nameEdit.setFocus()
+        self._nameEdit.selectAll()
 
     def _save(self) -> None:
-        row = self._list.currentRow()
-        if not (0 <= row < len(self._keys)):
-            return
-        old_key = self._keys[row]
-        if old_key in BUILTIN_PROFILES:
-            return
+        old_key = self._keys[self._list.currentRow()]
         new_key = _slug(self._nameEdit.text())
+        if new_key != old_key and new_key in (*self._keys, AUTO_PROFILE, EXACT):
+            say(self, "That name is already taken", problem=True)
+            return
+        # Built again to keep the order when the name changes.
         guidance = self._guidance.toPlainText().strip()
-        cp = self._ctx.config.custom_profiles
-        if new_key != old_key:
-            cp.pop(old_key, None)
-            if self._ctx.config.profile_default == old_key:
-                self._ctx.config.profile_default = new_key
-            if self._ctx.orchestrator.profile_key == old_key:
-                self._ctx.orchestrator.set_profile(new_key)
-        cp[new_key] = guidance
+        self._ctx.config.custom_profiles = {
+            (new_key if key == old_key else key): (guidance if key == old_key else text)
+            for key, text in self._ctx.config.custom_profiles.items()}
+        self._replace_in_use(old_key, new_key)
         self._ctx.config.save()
         self._ctx.bus.profilesEdited.emit()
         self._reload(select_key=new_key)
-        InfoBar.success("Saved", "Profile saved.", duration=2000,
-                        position=InfoBarPosition.TOP, parent=self)
+        say(self, "Style saved")
 
     def _delete(self) -> None:
-        row = self._list.currentRow()
-        if not (0 <= row < len(self._keys)):
-            return
-        key = self._keys[row]
-        if key in BUILTIN_PROFILES:
-            return
+        key = self._keys[self._list.currentRow()]
         self._ctx.config.custom_profiles.pop(key, None)
-        if self._ctx.config.profile_default == key:
-            self._ctx.config.profile_default = "general"
-        if self._ctx.orchestrator.profile_key == key:
-            self._ctx.orchestrator.set_profile("general")
-            self._ctx.bus.profileChanged.emit("general")
+        self._replace_in_use(key, "general")
         self._ctx.config.save()
         self._ctx.bus.profilesEdited.emit()
         self._reload()
+
+    def _replace_in_use(self, old: str, new: str) -> None:
+        if self._ctx.config.profile_default == old:
+            self._ctx.config.profile_default = new
+        if self._ctx.orchestrator.profile_key == old:
+            self._ctx.orchestrator.set_profile(new)

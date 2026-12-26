@@ -4,24 +4,24 @@
 
 # UI
 PySide6>=6.6,<6.9
-PySide6-Fluent-Widgets>=1.6
+PySide6-Fluent-Widgets>=1.6,<2
 
 # Audio capture
-sounddevice>=0.4.6
+sounddevice>=0.4.6,<1
 numpy>=1.24,<2.2
 
 # Speech-to-text (CTranslate2 backend; CPU works out of the box)
-faster-whisper>=1.0.3
+faster-whisper>=1.0.3,<2
 
-# LLM rewrite via OpenAI-compatible endpoint (Ollama, etc.)
-openai>=1.30
+# AI cleanup: Ollama (httpx) or any OpenAI-compatible server (openai)
+httpx>=0.27,<1
+openai>=1.30,<4
 
 # System integration
-pynput>=1.7.6
-pyperclip>=1.8.2
+pynput>=1.7.6,<2
 
 # Config validation
-pydantic>=2.5
+pydantic>=2.5,<3
 
 # Tests
 pytest>=8.0

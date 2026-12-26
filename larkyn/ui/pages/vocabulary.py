@@ -1,4 +1,4 @@
-"""Vocabulary page — personal dictionary of terms that must never be altered."""
+"""Words page: names and terms that must always be spelled the user's way."""
 
 from __future__ import annotations
 
@@ -26,15 +26,16 @@ class VocabularyPage(QWidget):
         root = QVBoxLayout(self)
         root.setContentsMargins(36, 28, 36, 28)
         root.setSpacing(12)
-        root.addWidget(TitleLabel("Personal vocabulary"))
-        root.addWidget(BodyLabel(
-            "Product names, jargon, and acronyms listed here are always preserved exactly — "
-            "mis-hearings are corrected back to your spelling."
-        ))
+        root.addWidget(TitleLabel("Words"))
+        intro = BodyLabel(
+            "Names, products and abbreviations to spell exactly like this. Larkyn listens for "
+            "them and corrects near misses, also when you use your exact words.")
+        intro.setWordWrap(True)
+        root.addWidget(intro)
 
         row = QHBoxLayout()
         self._input = LineEdit()
-        self._input.setPlaceholderText("Add a term, e.g. eClinicalWorks")
+        self._input.setPlaceholderText("Add a word, for example eClinicalWorks")
         self._input.returnPressed.connect(self._add)
         self._addBtn = PrimaryPushButton(FluentIcon.ADD, "Add")
         self._addBtn.clicked.connect(self._add)

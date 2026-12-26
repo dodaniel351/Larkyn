@@ -3,7 +3,7 @@
 ; Produces dist\installer\LarkynSetup.exe
 
 #define AppName "Larkyn"
-#define AppVersion "0.2.3"
+#define AppVersion "0.3.0"
 #define AppPublisher "Dermatology Solutions Group"
 #define AppExeName "Larkyn.exe"
 
@@ -30,6 +30,11 @@ ArchitecturesAllowed=x64compatible
 [Tasks]
 Name: "desktopicon"; Description: "Create a &desktop shortcut"; GroupDescription: "Additional shortcuts:"
 Name: "autostart"; Description: "Start {#AppName} automatically when I sign in (runs minimized in the tray)"; GroupDescription: "Startup:"
+
+[InstallDelete]
+; Program files of an older version that this one no longer has: 0.9 GB after 0.2.3.
+; Settings, history and logs are in %APPDATA%\Larkyn and stay as they are.
+Type: filesandordirs; Name: "{app}\_internal"
 
 [Files]
 Source: "..\dist\Larkyn\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs

@@ -3,6 +3,9 @@
 All sessions are stored locally in %APPDATA%\\Larkyn\\history.db. An
 FTS5 virtual table mirrors the transcript/output columns (kept in sync by
 triggers) so history is searchable.
+
+Deleting an entry really removes its words. SQLite normally leaves deleted text
+in the file until the space is needed, and the search index keeps its own copy.
 """
 
 from __future__ import annotations
@@ -22,7 +25,8 @@ CREATE TABLE IF NOT EXISTS sessions (
     rewritten      TEXT    NOT NULL,
     duration_ms    INTEGER NOT NULL,
     model          TEXT    NOT NULL,
-    output_mode    TEXT    NOT NULL
+    output_mode    TEXT    NOT NULL,
+    app            TEXT    NOT NULL DEFAULT ''
 );
 
 CREATE VIRTUAL TABLE IF NOT EXISTS sessions_fts
@@ -46,7 +50,10 @@ CREATE TRIGGER IF NOT EXISTS sessions_au AFTER UPDATE ON sessions BEGIN
 END;
 """
 
-_COLUMNS = "id, timestamp, profile, raw_transcript, rewritten, duration_ms, model, output_mode"
+_FIELDS = ("timestamp", "profile", "raw_transcript", "rewritten", "duration_ms", "model",
+           "output_mode", "app")
+_COLUMNS = ", ".join(("id",) + _FIELDS)
+_VERSION = 1  # stored in the file as user_version
 
 
 def _fts_query(query: str) -> str:
@@ -64,37 +71,39 @@ class SqliteHistoryStore(HistoryStore):
         self._conn = sqlite3.connect(self._path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         with self._lock:
+            self._conn.execute("PRAGMA secure_delete = ON")  # overwrite, not just unlink
             self._conn.executescript(_SCHEMA)
+            self._upgrade()
             self._conn.commit()
+
+    def _upgrade(self) -> None:
+        if self._conn.execute("PRAGMA user_version").fetchone()[0] >= _VERSION:
+            return
+        columns = {row["name"] for row in self._conn.execute("PRAGMA table_info(sessions)")}
+        if "app" not in columns:
+            self._conn.execute("ALTER TABLE sessions ADD COLUMN app TEXT NOT NULL DEFAULT ''")
+        # Earlier versions named the AI model even when no AI was used.
+        self._conn.execute("UPDATE sessions SET model = '' WHERE rewritten = raw_transcript")
+        # Clear out what they left behind for deleted entries.
+        self._purge_index()
+        self._conn.commit()
+        self._conn.execute("VACUUM")
+        self._conn.execute(f"PRAGMA user_version = {_VERSION}")
+
+    def _purge_index(self) -> None:
+        # The index marks an entry deleted but keeps its words until it is merged.
+        self._conn.execute("INSERT INTO sessions_fts(sessions_fts) VALUES ('optimize')")
 
     @staticmethod
     def _row_to_session(row: sqlite3.Row) -> Session:
-        return Session(
-            id=row["id"],
-            timestamp=row["timestamp"],
-            profile=row["profile"],
-            raw_transcript=row["raw_transcript"],
-            rewritten=row["rewritten"],
-            duration_ms=row["duration_ms"],
-            model=row["model"],
-            output_mode=row["output_mode"],
-        )
+        return Session(id=row["id"], **{name: row[name] for name in _FIELDS})
 
     def add(self, session: Session) -> int:
         with self._lock:
             cur = self._conn.execute(
-                "INSERT INTO sessions "
-                "(timestamp, profile, raw_transcript, rewritten, duration_ms, model, output_mode) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (
-                    session.timestamp,
-                    session.profile,
-                    session.raw_transcript,
-                    session.rewritten,
-                    session.duration_ms,
-                    session.model,
-                    session.output_mode,
-                ),
+                f"INSERT INTO sessions ({', '.join(_FIELDS)}) "
+                f"VALUES ({', '.join('?' * len(_FIELDS))})",
+                [getattr(session, name) for name in _FIELDS],
             )
             self._conn.commit()
             session.id = int(cur.lastrowid)
@@ -126,9 +135,16 @@ class SqliteHistoryStore(HistoryStore):
             row = self._conn.execute("SELECT COUNT(*) AS n FROM sessions").fetchone()
         return int(row["n"])
 
+    def update(self, session: Session) -> None:
+        with self._lock:
+            self._conn.execute("UPDATE sessions SET rewritten = ?, model = ? WHERE id = ?",
+                               (session.rewritten, session.model, session.id))
+            self._conn.commit()
+
     def delete(self, session_id: int) -> None:
         with self._lock:
             self._conn.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
+            self._purge_index()
             self._conn.commit()
 
     def close(self) -> None:

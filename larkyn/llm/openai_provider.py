@@ -8,35 +8,48 @@ the endpoint/model/key change (spec: swappable, no code changes).
 from __future__ import annotations
 
 import re
+import threading
 
 from larkyn.core.interfaces import LLMProvider, ModelParams, Msg
+from larkyn.llm.errors import LLMError
 
 # Safety net for models that inline chain-of-thought in the content field.
-# (gemma4 returns reasoning in a separate field, so content is already clean.)
+# (gemma4 returns it in a separate field, which is never used: it isn't the answer.)
 _THINK_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
+_TAG_RE = re.compile(r"</?dictation>", re.IGNORECASE)
+_QUOTES = {'"': '"', "'": "'", "“": "”"}
 
 
 def _clean(text: str) -> str:
-    text = _THINK_RE.sub("", text or "").strip()
+    text = _TAG_RE.sub("", _THINK_RE.sub("", text or "")).strip()
     # Some models wrap the whole answer in quotes despite instructions not to.
-    if len(text) >= 2 and text[0] == text[-1] and text[0] in ('"', "'", "“", "”"):
+    # Quotes further inside mean the text itself is a quotation: leave it.
+    if len(text) >= 2 and _QUOTES.get(text[0]) == text[-1]:
         inner = text[1:-1].strip()
-        if inner:
+        if inner and text[0] not in inner and text[-1] not in inner:
             text = inner
     return text
 
 
+def direct(endpoint: str) -> str:
+    """The same address without the name "localhost". Windows looks for that over IPv6
+    first, and most local servers only answer over IPv4, so every new connection would
+    take 2 seconds longer."""
+    return re.sub(r"(?<=//)localhost(?=[:/]|$)", "127.0.0.1", endpoint, flags=re.IGNORECASE)
+
+
 class OpenAIProvider(LLMProvider):
-    def __init__(self, endpoint: str, api_key: str = "ollama", timeout_s: int = 120) -> None:
+    def __init__(self, endpoint: str, api_key: str = "ollama", timeout_s: float = 30) -> None:
         from openai import OpenAI
 
         self._endpoint = endpoint
-        self._client = OpenAI(base_url=endpoint, api_key=api_key or "ollama", timeout=timeout_s)
+        # One attempt only: a retry would double the wait before the exact words.
+        self._client = OpenAI(base_url=direct(endpoint), api_key=api_key or "ollama",
+                              timeout=timeout_s, max_retries=0)
 
-    def rewrite(self, messages: list[Msg], params: ModelParams) -> str:
-        from openai import APIConnectionError, APIStatusError, NotFoundError
-
-        from larkyn.llm.errors import LLMError
+    def rewrite(self, messages: list[Msg], params: ModelParams,
+                cancel: threading.Event | None = None) -> str:
+        from openai import APIConnectionError, APIStatusError, APITimeoutError, NotFoundError
 
         try:
             resp = self._client.chat.completions.create(
@@ -47,25 +60,28 @@ class OpenAIProvider(LLMProvider):
                 max_tokens=params.max_tokens,
                 stream=False,
             )
+        except APITimeoutError as exc:
+            raise LLMError(
+                f"The AI endpoint at {self._endpoint} took too long to respond.",
+                kind="slow", short="Cleanup took too long",
+            ) from exc
         except APIConnectionError as exc:
             raise LLMError(
                 f"Can't reach the AI endpoint at {self._endpoint}. "
-                "Check that the server is running and the endpoint in Settings is correct."
+                "Check that the server is running and the endpoint in Settings is correct.",
+                short="Can't reach the AI server",
             ) from exc
         except NotFoundError as exc:
             raise LLMError(
                 f"The AI model '{params.model}' isn't available at {self._endpoint}. "
                 "Check the model name in Settings (for Ollama, pull it first: "
-                f"ollama pull {params.model})."
+                f"ollama pull {params.model}).",
+                kind="missing", short="The AI model isn't available",
             ) from exc
         except APIStatusError as exc:
             raise LLMError(
                 f"The AI endpoint returned an error (HTTP {exc.status_code}). "
-                "Check Settings → AI model → Test connection."
+                "Check the AI settings.",
+                short="The AI server had a problem",
             ) from exc
-        choice = resp.choices[0].message
-        content = choice.content or ""
-        if not content:
-            # Fall back to a non-standard reasoning field if content came back empty.
-            content = getattr(choice, "reasoning", "") or ""
-        return _clean(content)
+        return _clean(resp.choices[0].message.content or "")

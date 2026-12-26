@@ -8,8 +8,8 @@ Usage:
     python scripts/selftest.py <wav> [profile_key] [--expect term1,term2,...]
 
 Reports the resolved Whisper device, the raw transcript, the rewritten output,
-cold/warm transcription latency, rewrite latency, and whether any --expect terms
-were preserved verbatim.
+cold/warm transcription latency, rewrite latency, whether the app would use the
+rewrite, and whether any --expect terms were preserved verbatim.
 """
 
 from __future__ import annotations
@@ -26,8 +26,10 @@ import numpy as np
 
 from larkyn.config import AppConfig
 from larkyn.core.interfaces import ModelParams
-from larkyn.llm.openai_provider import OpenAIProvider
-from larkyn.prompt.profiles import build_messages, get_profile
+from larkyn.llm.factory import build_llm
+from larkyn.prompt.check import problem_with
+from larkyn.prompt.profiles import build_messages, build_prefix, get_profile
+from larkyn.prompt.smart_commands import apply_smart_commands
 from larkyn.prompt.vocabulary import enforce_vocabulary
 from larkyn.stt.faster_whisper_engine import FasterWhisperEngine
 
@@ -81,31 +83,21 @@ def main() -> int:
     )
 
     t0 = time.perf_counter()
-    engine.transcribe(audio, sr)  # cold: also loads the model
+    engine.transcribe(audio, sr, cfg.vocabulary)  # cold: also loads the model
     cold = time.perf_counter() - t0
 
     t0 = time.perf_counter()
-    tr = engine.transcribe(audio, sr)  # warm
+    tr = engine.transcribe(audio, sr, cfg.vocabulary)  # warm
     warm = time.perf_counter() - t0
 
     print(f"[whisper] device={engine.resolved_device}  model={cfg.stt.model}")
     print(f"[whisper] cold(incl. load)={cold:.2f}s  warm={warm:.2f}s")
     print(f"[RAW] {tr.text!r}")
 
-    if cfg.llm.provider == "ollama":
-        from larkyn.llm.ollama_provider import OllamaNativeProvider
-
-        llm = OllamaNativeProvider(
-            endpoint=cfg.llm.endpoint, timeout_s=cfg.llm.timeout_s, think=cfg.llm.think
-        )
-    else:
-        llm = OpenAIProvider(
-            endpoint=cfg.llm.endpoint,
-            api_key=cfg.llm.api_key,
-            timeout_s=cfg.llm.timeout_s,
-        )
+    llm = build_llm(cfg.llm)
     profile = get_profile(profile_key, cfg.custom_profiles)
-    messages = build_messages(tr.text, profile, cfg.vocabulary)
+    said = enforce_vocabulary(tr.text, cfg.vocabulary)
+    messages = build_messages(said, profile, cfg.vocabulary)
     params = ModelParams(
         model=cfg.llm.model,
         temperature=cfg.llm.temperature,
@@ -113,6 +105,7 @@ def main() -> int:
         max_tokens=cfg.llm.max_tokens,
     )
 
+    llm.warm(build_prefix(cfg.vocabulary), params)  # the app does this while you talk
     t0 = time.perf_counter()
     rewritten = llm.rewrite(messages, params)
     rewrite = time.perf_counter() - t0
@@ -124,6 +117,9 @@ def main() -> int:
         print(f"[FINAL(vocab)] {final!r}")
     else:
         print(f"[FINAL] {final!r}")
+    exact = enforce_vocabulary(apply_smart_commands(tr.text), cfg.vocabulary)
+    problem = problem_with(exact, final, cfg.vocabulary)
+    print(f"[check] {problem + ': the app would use the exact words' if problem else 'OK'}")
     print(f"[latency] warm transcribe={warm:.2f}s + rewrite={rewrite:.2f}s = {warm + rewrite:.2f}s")
 
     ok = True

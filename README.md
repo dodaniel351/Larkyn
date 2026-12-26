@@ -1,43 +1,42 @@
 # Larkyn
 
-A privacy-first, system-wide **voice-to-writing** assistant for Windows 11. Press a
-hotkey, speak naturally, press again — Larkyn transcribes your speech locally with
-Whisper, rewrites it into polished written text with a local LLM
-(**`gemma4:e2b-it-qat`** via Ollama), and pastes it straight into whatever app you're
-in. It is **not** a transcription tool; it turns rambling speech into clean writing.
+A privacy-first, system-wide **voice-to-writing** assistant for Windows 11. Hold a
+hotkey, talk, let go: Larkyn writes down what you said with Whisper, cleans it up with
+a local language model (**`gemma4:e2b-it-qat`** via Ollama), and pastes it into the app
+you're in. It takes out the filler words and fixes the grammar, or gives you your exact
+words if you prefer.
 
 Everything runs on your machine. No telemetry, no analytics, no data leaves the box.
 
-![Larkyn dashboard](docs/screenshot.png)
-
-```
-Audio ─▶ Whisper ─▶ Raw Transcript ─▶ gemma4:e2b-it-qat ─▶ Final Written Output
-```
+![The voice line under a note, and the panel by the clock](docs/screenshot.png)
 
 ## Features
 
-- **Global hotkey dictation** — works in Outlook, Teams, Word, Notepad, VS Code,
-  browsers, anywhere. Two behaviors (Settings → Global hotkey): **hold to talk**
-  (record while the combo is held, process on release — the default) or
-  **toggle** (press to start, press again to stop). Any combo works, including
-  modifier-only ones like Ctrl+Win.
-- **Local GPU Whisper** (faster-whisper, CUDA float16 with automatic CPU fallback).
-- **Fast local rewriting** with `gemma4:e2b-it-qat` over Ollama's native API —
-  model "thinking" disabled for ~3s end-to-end on short dictations. Any
-  OpenAI-compatible endpoint (LM Studio, llama.cpp, vLLM, OpenAI…) also works.
-- **Fluent (Windows 11) app window** — Home dashboard with live dictation control,
-  searchable History, Profile manager, Vocabulary editor, full Settings with
-  live-apply (no restart needed).
-- **7 writing profiles** (General, Email, Technical Documentation, Meeting Notes,
-  Executive Summary, Clinical Documentation, IT Operations) + unlimited custom
-  profiles. Profiles change prompting only — same model.
-- **Personal vocabulary** — your product names and jargon are always preserved;
-  Whisper mis-hearings are corrected back to your exact spelling.
-- **Smart spoken commands** — "new paragraph", "new line", "bullet point",
-  "heading …", "scratch that".
-- **Output modes** — auto-paste, clipboard-only, or draft; plus Raw Mode.
-- **Local history** — SQLite + full-text search.
-- **System tray** — single-click to dictate, double-click to open the window.
+- **Works in every app.** Outlook, Teams, Word, VS Code, browsers: anywhere you can
+  type. Hold the hotkey while you talk, or press it once to start and again to stop.
+  Two keys such as Ctrl+Alt are enough.
+- **Shows where the words will go.** A line along the bottom of the window moves with
+  your voice. The tag beside it shows the time and the writing style. Esc cancels.
+- **Lets you change your mind.** After pasting, the tag offers "Undo" and "Use my exact
+  words" until you type on.
+- **Keeps your words safe.** If the AI is off, too slow, or answers you instead of
+  cleaning up, you get your exact words, and every dictation is saved before it is
+  pasted. If you switch to another app meanwhile, the text is copied and not typed
+  into the wrong window.
+- **Writing styles that match the app.** An email in Outlook or Gmail, a chat message in
+  Teams or Slack, general text everywhere else. Or choose one yourself: Technical,
+  Meeting Notes, Executive Summary, Clinical, IT Operations, or a style of your own.
+- **Your own words.** Names, products and abbreviations are spelled your way, also when
+  Whisper mishears them.
+- **Spoken commands.** "New paragraph", "new line", "bullet point", "heading …",
+  "scratch that".
+- **A panel by the clock.** Click the tray icon for your last dictations (paste again,
+  copy, exact words), the writing style and the microphone. Everything else is one click
+  further: all dictations with full-text search, words, styles and settings.
+- **Fast.** On a GeForce RTX 5080, a 17-second dictation is cleaned up and pasted about
+  0.7 seconds after you let go, or 0.3 seconds for your exact words. The AI model stays
+  in memory while Larkyn runs, so the first dictation after a break is just as quick.
+  (Settings can change that.) Without an NVIDIA card everything still works, but slower.
 
 ## Install (end users)
 
@@ -59,15 +58,17 @@ Confirm with `ollama list` — you should see `gemma4:e2b-it-qat` listed.
 
 **Step 3 — Install Larkyn.**
 **[⬇ Download the latest installer from Releases](https://github.com/dodaniel351/Larkyn/releases/latest)**
-(`LarkynSetup.exe`, ~1.9 GB — bundles the full runtime and CUDA libraries so it
+(`LarkynSetup.exe`, ~1.3 GB — bundles the full runtime and CUDA libraries so it
 works offline). Run it and follow the wizard — no admin rights needed. If Windows
 SmartScreen warns (the installer isn't code-signed yet), click **More info → Run anyway**.
 
-**Step 4 — Dictate.** Launch Larkyn from the Start menu. The very first dictation
-downloads the speech-recognition model (~1.6 GB, one time); after that it's instant.
-Click into any text box, **hold `Ctrl+Alt+Space`, speak, release** — polished text
-appears at your cursor. Pick your own hotkey and behavior in **Settings → Global
-hotkey**, and use **Settings → AI model → Test connection** to verify your setup.
+**Step 4 — Dictate.** Launch Larkyn from the Start menu. Its icon sits by the clock,
+perhaps behind the **^** arrow. The first start downloads the speech model (~1.6 GB, one
+time). Then click into any text box, **hold `Ctrl+Alt+Space`, talk, let go**, and the text
+appears at your cursor.
+
+Click the icon and choose **Words and settings** to pick another hotkey or to check the
+AI with **Test it**.
 
 ## Run from source (developers)
 
@@ -107,11 +108,21 @@ apply live. Default model configuration:
   "temperature": 0.2,
   "top_p": 0.9,
   "max_tokens": 4096,
-  "think": false
+  "timeout_s": 30,
+  "think": false,
+  "keep_loaded": "always",
+  "start_ollama": true
 }
 ```
 
-Switching to another model/provider is a Settings change — no code edits.
+- `timeout_s`: how long to wait for the AI before your exact words are used. If the model
+  is still loading, that's 5 seconds at most.
+- `keep_loaded`: `always` keeps the model in graphics memory (about 1.8 GB) while Larkyn
+  runs. `30m` or `5m` frees it after a break; loading it again takes about 4 seconds.
+- `start_ollama`: start Ollama when it's needed and isn't running.
+
+Switching to another model or server is a Settings change — no code edits. If the file is
+damaged, Larkyn keeps a copy beside it and tells you.
 
 ## Architecture
 
@@ -122,19 +133,31 @@ wired by an `Orchestrator` that runs the pipeline off the UI thread:
 |---|---|---|
 | Audio capture | `larkyn/audio/capture.py` | sounddevice |
 | Speech-to-text | `larkyn/stt/faster_whisper_engine.py` | faster-whisper |
-| Prompt engine | `larkyn/prompt/` | profiles + vocabulary + smart commands |
+| Prompt engine | `larkyn/prompt/` | styles + vocabulary + spoken commands + check of the result |
 | LLM rewrite | `larkyn/llm/` | Ollama native / OpenAI-compatible |
 | Output | `larkyn/output/sink.py` | clipboard / auto-paste / draft |
 | History | `larkyn/history/store.py` | SQLite + FTS5 |
-| UI | `larkyn/ui/` | PySide6 + Fluent widgets |
+| Desktop | `larkyn/win.py`, `larkyn/hotkey.py` | Windows API, pynput |
+| UI | `larkyn/ui/` | PySide6 + Fluent widgets, Figtree typeface |
 
 ## Troubleshooting
 
-All activity is logged to `%APPDATA%\Larkyn\larkyn.log`. After launching,
-it should contain `Tray icon shown` and `Global hotkey registered`. Each hotkey
-press logs `Hotkey toggle received`, then `Processing … samples`, `Transcript: …`,
-and `Delivered …`. If a press logs nothing, the hotkey was intercepted by another
-app — change it in Settings or click the tray icon.
+Larkyn logs what it does, but never what you say, to `%APPDATA%\Larkyn\larkyn.log`.
+After a start it should contain `Listening for the hotkey`, and after a dictation one line
+like this:
+
+```
+Dictation pasted: 7.7 s of speech, 24 words | recognition 0.25 s, cleanup 0.31 s, output 0.04 s
+```
+
+- **Nothing happens when you press the hotkey:** another app may have taken it. Choose
+  other keys in Settings, or start a dictation from the tray icon's menu.
+- **It's slow:** Settings shows whether speech recognition runs on the graphics card. On
+  the processor, choose the small model.
+- **"Cleanup is off":** Ollama isn't running. The tag offers to start it.
+- **"The AI is still loading":** normal right after a start. After an update of Ollama or
+  the graphics driver it can take up to a minute, once. You get your exact words in the
+  meantime, and **Try again** cleans them up.
 
 ## Tests
 

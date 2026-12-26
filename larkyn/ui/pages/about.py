@@ -21,20 +21,20 @@ from larkyn.ui.icons import asset_path
 _REPO_URL = "https://github.com/dodaniel351/Larkyn"
 
 _DESCRIPTION = (
-    "Larkyn is a privacy-first, system-wide voice-to-writing assistant. "
-    "Hold a hotkey, speak naturally, release — your speech is transcribed and "
-    "rewritten into polished written text, then pasted straight into whatever "
-    "application you're using. It is not a transcription tool: it removes filler "
-    "words, fixes grammar, and turns rambling speech into clean writing.\n\n"
-    "Everything runs locally on your machine. No cloud, no telemetry, no data "
-    "ever leaves your computer."
+    "Hold a hotkey, talk, and let go. Larkyn writes down what you said, cleans it "
+    "up and pastes it into the app you're in. It takes out filler words, fixes the "
+    "grammar and turns rambling speech into clear writing. If you prefer, it "
+    "pastes your exact words instead, which is faster.\n\n"
+    "Everything runs on your PC. No cloud, no telemetry, and your words never "
+    "leave the machine."
 )
 
 _TECH = [
     ("Speech recognition", "OpenAI Whisper (large-v3-turbo) via faster-whisper / "
                            "CTranslate2, GPU-accelerated with CUDA"),
     ("Writing engine", "Google Gemma 4 (e2b-it-qat) served locally by Ollama"),
-    ("Interface", "Python · PySide6 (Qt) · Fluent Design widgets"),
+    ("Interface", "Python · PySide6 (Qt) · Fluent Design widgets · Figtree typeface "
+                  "(SIL Open Font License)"),
     ("Storage", "SQLite with full-text search — history never leaves your PC"),
     ("Packaging", "PyInstaller · Inno Setup"),
 ]

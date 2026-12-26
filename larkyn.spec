@@ -67,6 +67,11 @@ a = Analysis(
     noarchive=False,
 )
 
+# The NVIDIA DLLs need each other, so PyInstaller finds some of them a second time
+# and adds those under nvidia/ as well. The app only looks in cuda/: 0.9 GB saved.
+a.binaries = [entry for entry in a.binaries
+              if os.path.normpath(entry[0]).split(os.sep)[0] != "nvidia"]
+
 pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
 
 exe = EXE(

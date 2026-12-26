@@ -1,3 +1,5 @@
+import pytest
+
 from larkyn.prompt.vocabulary import (
     enforce_vocabulary,
     normalize_terms,
@@ -48,3 +50,34 @@ def test_enforce_leaves_unrelated_words_alone():
 def test_enforce_handles_empty():
     assert enforce_vocabulary("hello", []) == "hello"
     assert enforce_vocabulary("", ["LibreNMS"]) == ""
+
+
+@pytest.mark.parametrize("text", [
+    "There is no Phreesia record.",
+    "Is it on Phreesia or not?",
+    "I do not have a LibreNMS login.",
+    "The gray fog was thick.",
+    "We are not open today.",
+    "The library was free this year.",
+])
+def test_enforce_never_eats_neighbouring_words(text):
+    terms = ["Phreesia", "LibreNMS", "Graylog", "OpenWebUI", "eClinicalWorks"]
+    assert enforce_vocabulary(text, terms) == text
+
+
+@pytest.mark.parametrize("heard, meant", [
+    ("open the freesia portal", "open the Phreesia portal"),
+    ("check Libra NMS, then gray log.", "check LibreNMS, then Graylog."),
+    ("e clinical works is slow", "eClinicalWorks is slow"),
+    ("two OpenWeb UIs", "two OpenWebUIs"),
+    ("search the gray logs", "search the Graylogs"),
+    ("restart Libre MMS", "restart LibreNMS"),
+    ("Freesia's portal", "Phreesia's portal"),
+])
+def test_enforce_fixes_common_mishearings(heard, meant):
+    terms = ["Phreesia", "LibreNMS", "Graylog", "OpenWebUI", "eClinicalWorks"]
+    assert enforce_vocabulary(heard, terms) == meant
+
+
+def test_enforce_handles_accents():
+    assert enforce_vocabulary("ask jose and zoe", ["José", "Zoë"]) == "ask José and Zoë"

@@ -1,72 +1,18 @@
-"""Programmatically drawn microphone tray icons (no asset files needed).
-
-The icon is tinted by pipeline state so the tray reflects what Larkyn is doing.
-"""
+"""The application icon and its tray version, which shows what Larkyn is doing."""
 
 from __future__ import annotations
 
-from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
+import os
+import sys
+
+from PySide6.QtCore import QRectF, Qt
+from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
 
 from larkyn.core.interfaces import PipelineState
-
-STATE_COLORS: dict[str, str] = {
-    PipelineState.IDLE.value: "#3B82F6",          # blue — ready
-    PipelineState.RECORDING.value: "#EF4444",     # red — recording
-    PipelineState.TRANSCRIBING.value: "#F59E0B",  # amber — working
-    PipelineState.REWRITING.value: "#F59E0B",
-    PipelineState.DELIVERING.value: "#10B981",    # green — delivering
-    PipelineState.ERROR.value: "#9CA3AF",         # gray — error/idle-fallback
-}
-
-STATE_LABELS: dict[str, str] = {
-    PipelineState.IDLE.value: "Ready",
-    PipelineState.RECORDING.value: "Recording…",
-    PipelineState.TRANSCRIBING.value: "Transcribing…",
-    PipelineState.REWRITING.value: "Rewriting…",
-    PipelineState.DELIVERING.value: "Pasting…",
-    PipelineState.ERROR.value: "Error",
-}
-
-
-def _mic_pixmap(color: str, size: int = 64) -> QPixmap:
-    pm = QPixmap(size, size)
-    pm.fill(Qt.transparent)
-    p = QPainter(pm)
-    p.setRenderHint(QPainter.Antialiasing)
-    c = QColor(color)
-
-    # Mic capsule
-    body_w = size * 0.34
-    body_h = size * 0.46
-    bx = (size - body_w) / 2
-    by = size * 0.12
-    p.setPen(Qt.NoPen)
-    p.setBrush(c)
-    p.drawRoundedRect(QRectF(bx, by, body_w, body_h), body_w / 2, body_w / 2)
-
-    # Cradle arc + stand
-    pen = QPen(c)
-    pen.setWidthF(size * 0.075)
-    pen.setCapStyle(Qt.RoundCap)
-    p.setPen(pen)
-    p.setBrush(Qt.NoBrush)
-    p.drawArc(QRectF(size * 0.24, size * 0.30, size * 0.52, size * 0.50), 200 * 16, 140 * 16)
-    p.drawLine(QPointF(size / 2, size * 0.80), QPointF(size / 2, size * 0.90))
-    p.drawLine(QPointF(size * 0.38, size * 0.90), QPointF(size * 0.62, size * 0.90))
-    p.end()
-    return pm
-
-
-def icon_for_state(state: str) -> QIcon:
-    return QIcon(_mic_pixmap(STATE_COLORS.get(state, STATE_COLORS[PipelineState.IDLE.value])))
 
 
 def asset_path(name: str) -> str | None:
     """Resolve a file in the assets dir (source tree or PyInstaller bundle)."""
-    import os
-    import sys
-
     bases = []
     if getattr(sys, "frozen", False):  # PyInstaller
         bases.append(os.path.join(os.path.dirname(sys.executable), "assets"))
@@ -83,12 +29,31 @@ def asset_path(name: str) -> str | None:
 
 
 def app_icon() -> QIcon:
-    """The branded application icon (assets/larkyn.ico), with fallback."""
-    path = asset_path("larkyn.ico")
-    if path:
-        return QIcon(path)
-    return icon_for_state(PipelineState.IDLE.value)
+    return QIcon(asset_path("larkyn.ico") or "")
 
 
-def label_for_state(state: str) -> str:
-    return STATE_LABELS.get(state, "Ready")
+def tray_icon(state: PipelineState, paused: bool = False) -> QIcon:
+    """The app icon with a red dot while listening and an amber one while
+    working. Faded while paused."""
+    if state == PipelineState.IDLE:
+        dot = None
+    else:
+        dot = "#e5383b" if state == PipelineState.RECORDING else "#e08a00"
+    base, icon = app_icon(), QIcon()
+    for size in (16, 20, 24, 32, 40, 48):  # drawn for each, so the dot stays crisp
+        picture = QPixmap(size, size)
+        picture.fill(Qt.transparent)
+        painter = QPainter(picture)
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setOpacity(0.4 if paused else 1.0)
+        base.paint(painter, picture.rect())
+        if dot:
+            across = size * 0.56
+            painter.setPen(Qt.NoPen)
+            for color, edge in (("#ffffff", 0.0), (dot, size * 0.07)):
+                painter.setBrush(QColor(color))
+                painter.drawEllipse(QRectF(size - across, size - across, across, across)
+                                    .adjusted(edge, edge, -edge, -edge))
+        painter.end()
+        icon.addPixmap(picture)
+    return icon

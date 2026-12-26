@@ -4,6 +4,9 @@ Auto-detects CUDA (float16 on the GPU) and falls back to CPU (int8) so the app
 runs on any machine. On Windows the NVIDIA cuBLAS/cuDNN DLLs shipped by the
 ``nvidia-*-cu12`` pip wheels are not on PATH by default, so we add their
 directories to the DLL search path before importing faster-whisper.
+
+A model can load on the GPU and still fail on the first transcription, because
+CTranslate2 only looks for those DLLs then. That also moves the work to the CPU.
 """
 
 from __future__ import annotations
@@ -11,6 +14,8 @@ from __future__ import annotations
 import logging
 import os
 import sys
+import threading
+from typing import Sequence
 
 import numpy as np
 
@@ -49,6 +54,8 @@ def _enable_cuda_dlls() -> None:
                 for dirpath, _dirnames, _files in os.walk(root):
                     if os.path.basename(dirpath).lower() == "bin":
                         bin_dirs.append(dirpath)
+    known = os.environ.get("PATH", "").split(os.pathsep)
+    bin_dirs = [d for d in bin_dirs if d not in known]  # already added by an earlier engine
     if not bin_dirs:
         return
     os.environ["PATH"] = os.pathsep.join(bin_dirs) + os.pathsep + os.environ.get("PATH", "")
@@ -82,8 +89,6 @@ class FasterWhisperEngine(Transcriber):
         beam_size: int = 1,
         vad_filter: bool = True,
     ) -> None:
-        import threading
-
         self._model_name = model
         self._device = device
         self._compute_type = compute_type
@@ -126,6 +131,8 @@ class FasterWhisperEngine(Transcriber):
                 model = WhisperModel(self._model_name, device=device, compute_type=compute)
                 self._resolved = (device, compute)
             except Exception:
+                if device == "cpu":
+                    raise
                 # GPU init failed (missing CUDA libs, OOM, etc.) -> CPU fallback.
                 log.exception("Whisper init on %s failed; falling back to CPU int8", device)
                 model = WhisperModel(self._model_name, device="cpu", compute_type="int8")
@@ -133,34 +140,89 @@ class FasterWhisperEngine(Transcriber):
             self._model = model
             log.info("Whisper model %s loaded on %s (%s)", self._model_name, *self._resolved)
 
+    def _use_cpu(self) -> None:
+        """Replace a GPU model that loaded but can't run."""
+        from faster_whisper import WhisperModel
+
+        with self._load_lock:
+            if self._resolved and self._resolved[0] == "cpu":
+                return
+            self._model = WhisperModel(self._model_name, device="cpu", compute_type="int8")
+            self._resolved = ("cpu", "int8")
+            log.info("Whisper model %s now runs on the CPU", self._model_name)
+
     def preload(self) -> None:
         """Load the model ahead of the first dictation (run from a worker thread)."""
         try:
             self._ensure_model()
+            self.nudge()  # also finds out now, not later, whether the GPU works
         except Exception:
             # Never let a warm-up failure break anything; the next dictation
             # will retry and surface a real error if one exists.
             log.exception("Whisper preload failed")
 
+    def nudge(self) -> None:
+        """Wake an idle GPU while the user is still talking: it slows down after a
+        few quiet seconds, which costs the next transcription about 0.15 s."""
+        if self._model is None or self._resolved[0] == "cpu":
+            return
+        noise = np.random.default_rng(0).normal(0, 1e-3, 16000).astype(np.float32)
+        self._run(noise, language="en", beam_size=1, vad_filter=False,
+                  without_timestamps=True, max_new_tokens=1)
+
+    @property
+    def ready(self) -> bool:
+        return self._model is not None
+
+    @property
+    def device(self) -> str:
+        return self._resolved[0] if self._resolved else ""
+
     @property
     def resolved_device(self) -> tuple[str, str] | None:
         return self._resolved
 
-    def transcribe(self, audio: np.ndarray, sample_rate: int) -> TranscriptResult:
+    def _run(self, audio: np.ndarray, **options) -> tuple[str, object]:
+        """Transcribe, moving to the CPU if the GPU turns out not to work."""
+        while True:
+            model, device = self._model, self._resolved[0]
+            try:
+                segments, info = model.transcribe(audio, **options)
+                return "".join(seg.text for seg in segments).strip(), info
+            except RuntimeError:
+                if device == "cpu":
+                    raise
+                log.exception("Whisper can't run on %s; switching to the CPU", device)
+                self._use_cpu()
+
+    def transcribe(self, audio: np.ndarray, sample_rate: int,
+                   hints: Sequence[str] = ()) -> TranscriptResult:
         if audio is None or len(audio) == 0:
             return TranscriptResult(text="", duration_s=0.0)
         self._ensure_model()
         if sample_rate != 16000:
             audio = _resample(audio, sample_rate, 16000)
-        segments, info = self._model.transcribe(
+        text, info = self._run(
             audio,
             language=self._language,
             beam_size=self._beam_size,
             vad_filter=self._vad_filter,
+            initial_prompt=_prompt(hints),
         )
-        text = "".join(seg.text for seg in segments).strip()
         return TranscriptResult(
             text=text,
             language=getattr(info, "language", None),
             duration_s=float(getattr(info, "duration", 0.0) or 0.0),
         )
+
+
+def _prompt(hints: Sequence[str]) -> str | None:
+    """Names Whisper should expect, written as a sentence: it copies the style of
+    this text, so a bare list would cost the dictation its final period."""
+    names, length = [], 0
+    for hint in hints:
+        length += len(hint) + 2
+        if length > 600:  # Whisper reads at most 223 tokens here
+            break
+        names.append(hint)
+    return ", ".join(names) + "." if names else None

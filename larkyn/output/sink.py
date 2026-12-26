@@ -1,55 +1,93 @@
 """Deliver final text to the user.
 
-- PASTE: copy to clipboard, then simulate Ctrl+V into the active window.
+- PASTE: copy to clipboard, then press Ctrl+V in the window the user spoke into.
 - CLIPBOARD: copy only.
-- DRAFT: keep in memory (history persists it); the clipboard is left untouched.
+- DRAFT: keep it in history only; the clipboard is left untouched.
 
-The recording overlay must be a non-activating window so the user's target app
-(Outlook, Teams, Word, Notepad, VS Code, browsers, ...) keeps focus and the
-paste lands in the right place.
+Larkyn's own windows never take the keyboard, so the user's app (Outlook, Teams,
+Word, a browser, ...) still has it when the words are ready. If the user has
+moved to another app meanwhile, the text is only copied: typing it into the
+wrong place could put it in front of the wrong person.
 """
 
 from __future__ import annotations
 
 import time
 
-from larkyn.core.interfaces import OutputMode, OutputSink
+from larkyn import win
+from larkyn.core.interfaces import Delivery, OutputMode, OutputSink, Target
+
+# Ctrl+Z doesn't take back a paste here (it can even stop a running program).
+_TERMINALS = {
+    "windowsterminal.exe", "conhost.exe", "openconsole.exe", "cmd.exe", "powershell.exe",
+    "pwsh.exe", "mintty.exe", "putty.exe", "kitty.exe", "alacritty.exe", "wezterm-gui.exe",
+}
+# These send the clipboard to another computer, which takes a moment.
+_REMOTE = {
+    "mstsc.exe", "msrdc.exe", "msrdcw.exe", "vmconnect.exe", "wfica32.exe", "cdviewer.exe",
+    "vmware-view.exe", "horizon-client.exe", "teamviewer.exe", "anydesk.exe",
+    "screenconnect.windowsclient.exe",
+}
+_REMOTE_DELAY_S = 0.3
+_KEYS_UP_S = 3.0  # longest wait for the user to let go of Ctrl, Alt, Shift or Win
 
 
 class SystemOutputSink(OutputSink):
-    def __init__(self, paste_delay_ms: int = 120) -> None:
-        self._delay = max(0.0, paste_delay_ms / 1000.0)
-        self._last_draft: str | None = None
-        self._keyboard = None  # lazily created pynput controller
+    def __init__(self, paste_delay_ms: int = 30, desktop=win) -> None:
+        self.paste_delay_ms = paste_delay_ms
+        self._desktop = desktop
+        self._pasted_into: Target | None = None  # set while the last paste can be undone
+
+    def deliver(self, text: str, mode: OutputMode, target: Target | None = None) -> Delivery:
+        self._pasted_into = None
+        if mode == OutputMode.DRAFT or not text:
+            return Delivery.KEPT
+        self._desktop.set_clipboard(text)
+        if mode == OutputMode.CLIPBOARD:
+            return Delivery.COPIED
+        time.sleep(max(0, self.paste_delay_ms) / 1000)
+        if target is not None and target.exe in _REMOTE:
+            time.sleep(_REMOTE_DELAY_S)
+        # With Ctrl+Alt still held, Ctrl+V would arrive as Ctrl+Alt+V.
+        if not self._keys_are_up() or not self._in_front(target):
+            return Delivery.MOVED
+        self._desktop.send_ctrl("v")
+        self._pasted_into = target
+        return Delivery.PASTED
 
     @property
-    def last_draft(self) -> str | None:
-        return self._last_draft
+    def can_undo(self) -> bool:
+        target = self._pasted_into
+        return target is not None and target.exe not in _TERMINALS and self._in_front(target)
 
-    def _copy(self, text: str) -> None:
-        import pyperclip
+    def undo(self) -> bool:
+        ok = self.can_undo and self._keys_are_up()
+        self._pasted_into = None
+        if ok:
+            self._desktop.send_ctrl("z")
+        return ok
 
-        pyperclip.copy(text)
+    def replace(self, text: str) -> Delivery:
+        target = self._pasted_into
+        if self.undo():
+            time.sleep(0.05)
+            return self.deliver(text, OutputMode.PASTE, target)
+        self._desktop.set_clipboard(text)
+        return Delivery.MOVED
 
-    def _paste(self) -> None:
-        from pynput.keyboard import Controller, Key
+    def keep(self) -> None:
+        self._pasted_into = None
 
-        if self._keyboard is None:
-            self._keyboard = Controller()
-        kb = self._keyboard
-        kb.press(Key.ctrl)
-        kb.press("v")
-        kb.release("v")
-        kb.release(Key.ctrl)
+    def _keys_are_up(self) -> bool:
+        deadline = time.monotonic() + _KEYS_UP_S
+        while self._desktop.modifiers_down():
+            if time.monotonic() > deadline:
+                return False
+            time.sleep(0.01)
+        return True
 
-    def deliver(self, text: str, mode: OutputMode) -> None:
-        if text is None:
-            text = ""
-        if mode == OutputMode.DRAFT:
-            self._last_draft = text
-            return
-        self._copy(text)
-        if mode == OutputMode.PASTE:
-            if self._delay:
-                time.sleep(self._delay)
-            self._paste()
+    def _in_front(self, target: Target | None) -> bool:
+        if target is None:
+            return True
+        now = self._desktop.foreground_target()
+        return now is not None and now.process == target.process
