@@ -8,7 +8,7 @@ import pytest
 import fakes
 from larkyn import win
 from larkyn.audio.capture import MicrophoneError
-from larkyn.config import AppConfig
+from larkyn.config import THIS_PC, AppConfig
 from larkyn.core import orchestrator
 from larkyn.core.interfaces import PipelineState
 from larkyn.llm.errors import LLMError
@@ -17,7 +17,8 @@ from larkyn.llm.errors import LLMError
 class Rig:
     """An orchestrator with fakes around it, and everything it told the UI."""
 
-    def __init__(self, wait_for, raw=False, texts=("hello world",), reply="Hello world."):
+    def __init__(self, wait_for, raw=False, texts=("hello world",), reply="Hello world.",
+                 services=()):
         from larkyn.core.orchestrator import Orchestrator
         from larkyn.output.sink import SystemOutputSink
 
@@ -28,9 +29,11 @@ class Rig:
         self.llm, self.desktop = fakes.FakeLLM(reply), fakes.FakeDesktop()
         self.history = fakes.FakeHistory()
         self.orch = Orchestrator(self.cfg, self.mic, self.stt, self.llm,
-                                 SystemOutputSink(0, self.desktop), self.history, self.desktop)
+                                 SystemOutputSink(0, self.desktop), self.history, self.desktop,
+                                 services=services)
         self.sessions, self.failures, self.states, self.cancels = [], [], [], []
-        self.swaps, self.undos = [], []
+        self.swaps, self.undos, self.unclean = [], [], []
+        self.orch.cleanupFailed.connect(self.unclean.append)
         self.orch.finished.connect(self.sessions.append)
         self.orch.failed.connect(self.failures.append)
         self.orch.stateChanged.connect(self.states.append)
@@ -354,8 +357,7 @@ def test_a_late_cleanup_starts_ollama_if_it_may(rig, allowed):
     r.settle()
     assert r.llm.started == allowed
     assert r.desktop.text == ("Hello world." if allowed else "hello world")
-    assert r.failures == ([] if allowed else
-                          ["Ollama isn't running. Your exact words are still there."])
+    assert [s.problem for s in r.unclean] == ([] if allowed else ["Ollama isn't running"])
     # It was an exception: with exact words chosen, the model isn't kept in memory.
     assert r.llm.released and not r.llm.held
 
@@ -371,7 +373,7 @@ def test_stopping_a_late_cleanup(rig, replace, message):
     r.orch.cancel()
     r.settle()
     assert r.cancels == message and not r.orch.is_cleaning_up(session)
-    assert r.desktop.text == "hello world" and not r.failures
+    assert r.desktop.text == "hello world" and not r.failures and not r.unclean
 
 
 def test_new_dictation_drops_a_late_cleanup(rig):
@@ -451,8 +453,8 @@ def test_a_late_cleanup_loads_the_model_in_its_own_time(rig):
     session = r.dictate()
     r.llm.loading.clear()
     r.orch.clean_up(session)
-    r._wait_for(lambda: r.failures)
-    assert r.failures == ["The AI is still loading. Your exact words are still there."]
+    r._wait_for(lambda: r.unclean)
+    assert session.problem == "The AI is still loading"
     r.llm.loading.set()  # giving up on it didn't stop it
     r.orch.clean_up(session)
     r.settle()
@@ -495,8 +497,127 @@ def test_turning_cleanup_on_starts_ollama_if_it_may(rig, allowed):
     r.cfg.llm.start_ollama = allowed
     r.llm.error = LLMError("off", kind="offline")
     r.orch.set_raw_mode(False)
-    r._wait_for(lambda: not r.orch._warming.is_alive())
+    r._wait_for(lambda: not r.orch._loading[THIS_PC].is_alive())
     assert r.llm.started == allowed and r.llm.held == allowed
+
+
+# --- cloud services -------------------------------------------------------------
+@pytest.fixture
+def cloud(rig):
+    """Emails go to ChatGPT, everything else stays on this PC."""
+    r = rig(services=(fakes.FakeService(), fakes.FakeService("claude", "Claude")))
+    r.cloud, r.other = r.orch.services.values()
+    r.cfg.style_ai = {"email": "chatgpt"}
+    r.orch.set_profile("auto")
+    r._wait_for(lambda: r.llm.held and r.cloud.held)
+    return r
+
+
+def test_each_style_goes_to_its_own_ai(cloud):
+    cloud.desktop.front = fakes.OUTLOOK
+    session = cloud.dictate()
+    assert session.rewritten == cloud.desktop.text == "Hello from the cloud."
+    assert session.model == "chatgpt/small" and cloud.llm.asked == 0
+    assert "professional email" in cloud.cloud.messages[-1].content
+    cloud.desktop.front = fakes.NOTEPAD
+    session = cloud.dictate()
+    assert session.rewritten == "Hello world." and session.model == cloud.cfg.llm.model
+    assert (cloud.cloud.asked, cloud.llm.asked, cloud.other.asked) == (1, 1, 0)
+
+
+def test_patient_details_never_go_to_a_cloud_service(cloud):
+    cloud.cfg.style_ai = {"clinical": "chatgpt"}  # not possible in the window, but in the file
+    cloud.orch.set_profile("clinical")
+    assert cloud.dictate().rewritten == "Hello world."
+    cloud._wait_for(lambda: not cloud.cloud.held)
+    assert cloud.cloud.asked == 0
+
+
+def test_a_style_can_be_left_as_it_was_said(cloud):
+    cloud.cfg.style_ai = {"general": "exact"}
+    session = cloud.dictate()
+    assert cloud.desktop.text == "hello world" and not session.model and not session.problem
+    assert cloud.llm.asked == cloud.cloud.asked == 0
+    cloud.orch.clean_up(session)  # asking for it afterwards still works
+    cloud.settle()
+    assert cloud.desktop.text == "Hello world."
+
+
+def test_only_what_is_needed_is_kept_ready(cloud):
+    def held():
+        return cloud.llm.held, cloud.cloud.held, cloud.other.held
+
+    cloud.orch.set_profile("email")
+    cloud._wait_for(lambda: held() == (False, True, False))
+    cloud.cfg.style_ai["email"] = "claude"
+    cloud.orch.prepare_ai()
+    cloud._wait_for(lambda: held() == (False, False, True))
+    cloud.orch.set_profile("auto")
+    cloud._wait_for(lambda: held() == (True, False, True))
+    cloud.orch.set_raw_mode(True)
+    cloud._wait_for(lambda: held() == (False, False, False))
+    cloud.orch.set_profile("general")
+    cloud.orch.set_raw_mode(False)
+    cloud._wait_for(lambda: held() == (True, False, False))
+    cloud.orch.shut_down()
+    assert held() == (False, False, False)
+
+
+def test_the_chosen_model_is_used(cloud):
+    cloud.cfg.cloud_models = {"chatgpt": "large"}
+    cloud.orch.set_profile("email")
+    assert cloud.dictate().model == "chatgpt/large" and cloud.cloud.params.model == "large"
+
+
+def test_a_service_that_is_gone_from_larkyn(cloud):
+    cloud.cfg.style_ai = {"general": "some-old-service"}
+    assert cloud.dictate().rewritten == "Hello world."
+
+
+@pytest.mark.parametrize("kind", ["signin", "limit", "model", "error", "slow"])
+def test_cloud_trouble_never_costs_words(cloud, kind):
+    cloud.orch.set_profile("email")
+    cloud.cloud.error = LLMError("x", kind=kind, short="ChatGPT said no", link="https://example.com")
+    session = cloud.dictate()
+    assert cloud.desktop.text == "hello world" and not session.model
+    assert (session.problem, session.problem_kind) == ("ChatGPT said no", kind)
+    assert session.problem_link == "https://example.com" and cloud.llm.asked == 0
+    # Nothing is switched without asking, but the user can.
+    cloud.orch.clean_up(session, here=True)
+    cloud.settle()
+    assert cloud.desktop.text == "Hello world." and session.model == cloud.cfg.llm.model
+    assert not session.problem and not session.problem_link
+    cloud._wait_for(lambda: not cloud.llm.held)  # it was an exception
+
+
+def test_a_cloud_service_that_takes_long_to_start(cloud, monkeypatch):
+    monkeypatch.setattr(orchestrator, "_LOADING_S", 0.05)
+    cloud.orch.set_profile("general")
+    cloud._wait_for(lambda: not cloud.cloud.held)
+    cloud.cloud.loading.clear()
+    cloud.orch.set_profile("email")
+    session = cloud.dictate()
+    assert session.problem == "ChatGPT is still getting ready" and session.problem_kind == "slow"
+    assert cloud.desktop.text == "hello world" and cloud.cloud.asked == 0
+    cloud.cloud.loading.set()
+    cloud.orch.clean_up(session)
+    cloud.settle()
+    assert cloud.desktop.text == "Hello from the cloud."
+
+
+def test_a_cloud_service_that_never_answers(cloud):
+    cloud.cfg.llm.timeout_s = 0.1
+    cloud.orch.set_profile("email")
+    cloud.cloud.gate.clear()
+    session = cloud.dictate()
+    assert cloud.desktop.text == "hello world" and session.problem_kind == "slow"
+
+
+def test_an_odd_answer_from_the_cloud_is_not_used(cloud):
+    cloud.orch.set_profile("email")
+    cloud.cloud.reply = "I'm sorry, but as an AI I can't help with that request. " * 5
+    session = cloud.dictate()
+    assert cloud.desktop.text == "hello world" and session.problem_kind == "rejected"
 
 
 # --- writing style --------------------------------------------------------------

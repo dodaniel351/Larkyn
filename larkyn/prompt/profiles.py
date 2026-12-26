@@ -98,6 +98,7 @@ _APPS = {
     "chat": {"ms-teams.exe", "teams.exe", "slack.exe", "discord.exe", "whatsapp.exe",
              "whatsapp.root.exe", "telegram.exe", "signal.exe"},
 }
+AUTO_STYLES = ("general", *_APPS)  # what profile_for_app can answer
 _BROWSERS = {"chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe", "vivaldi.exe"}
 _SITES = [  # looked for in a browser tab's title
     ("email", ("gmail", "- outlook", "proton mail", "yahoo mail")),

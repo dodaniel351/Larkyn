@@ -79,14 +79,16 @@ class Session:
     raw_transcript: str
     rewritten: str
     duration_ms: int     # end-to-end (record + process)
-    model: str           # "" when the exact words were used, without AI
+    model: str           # "" for exact words, "chatgpt/<model>" for a cloud service
     output_mode: str
     id: int | None = None
     app: str = ""        # where it was typed, e.g. "Microsoft Outlook"
     # --- about this run only, not stored ---
     delivery: str = Delivery.PASTED.value
     problem: str = ""       # why the exact words were used instead of a rewrite
-    problem_kind: str = ""  # offline | missing | slow | rejected | skipped | error
+    problem_kind: str = ""  # as in LLMError, or rejected | skipped | clipboard
+    asked: str = ""         # who was asked for a cleanup last; "" is the AI on this PC
+    problem_link: str = ""  # the page where the user can do something about it
 
 
 # --- Pipeline stage contracts ----------------------------------------------

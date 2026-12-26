@@ -1,6 +1,9 @@
 """The dictation pipeline orchestrator.
 
-    Audio -> Whisper -> exact words -> gemma4:e2b-it-qat -> Final Output
+    Audio -> Whisper -> exact words -> AI cleanup -> Final Output
+
+The AI is gemma4:e2b-it-qat on this PC, unless the user has chosen a cloud service, or
+none at all, for the writing style.
 
 Recording and processing are separate, so a new dictation can start while the
 last one is still being worked on. Finished recordings go through one worker
@@ -26,7 +29,7 @@ from PySide6.QtCore import QObject, Qt, Signal
 
 from larkyn import win
 from larkyn.audio.capture import MicrophoneError
-from larkyn.config import AUTO_PROFILE, AppConfig
+from larkyn.config import AUTO_PROFILE, EXACT, THIS_PC, AppConfig
 from larkyn.core.interfaces import (
     AudioCapture,
     Delivery,
@@ -40,9 +43,11 @@ from larkyn.core.interfaces import (
     Target,
     Transcriber,
 )
+from larkyn.llm.cloud import CloudService
 from larkyn.llm.errors import LLMError, RewriteCancelled
 from larkyn.prompt.check import problem_with
 from larkyn.prompt.profiles import (
+    AUTO_STYLES,
     BUILTIN_PROFILES,
     build_messages,
     build_prefix,
@@ -58,7 +63,8 @@ _MIN_HOLD_S = 0.35  # shorter holds are treated as accidental taps
 _NO_SPEECH_S = 1.5  # shorter recordings without words are dropped quietly
 _NUDGE_S = 4.0      # an idle GPU slows down somewhere between 5 and 8 seconds
 # Loading the AI model takes about 4 seconds, but up to a minute the first time after
-# an update of Ollama or the graphics driver. Nobody should wait that long for words.
+# an update of Ollama or the graphics driver, and Grok's program takes about 10 seconds
+# to start. Nobody should wait that long for words.
 _LOADING_S = 5.0
 _RETRY_S = 5.0      # how often to look for Ollama after Larkyn has started ...
 _RETRIES = 60       # ... and how many times
@@ -67,9 +73,10 @@ _RETRIES = 60       # ... and how many times
 class _Job:
     """One piece of work the user can still cancel or hurry along."""
 
-    def __init__(self, target: Target | None, profile: str) -> None:
+    def __init__(self, target: Target | None, profile: str, ai: str) -> None:
         self.target = target
         self.profile = profile
+        self.ai = ai  # who cleans it up: THIS_PC, EXACT for nobody, or a cloud service
         self.audio: np.ndarray | None = None
         self.session: Session | None = None  # an earlier dictation to clean up
         self.started = time.perf_counter()
@@ -97,6 +104,8 @@ class Orchestrator(QObject):
     swapped = Signal(object, bool, str)
     # Something the user should know, in plain words.
     failed = Signal(str)
+    # A cleanup the user asked for afterwards didn't work out (Session).
+    cleanupFailed = Signal(object)
     # The user stopped it. Says what became of the words.
     cancelled = Signal(str)
     undone = Signal()
@@ -113,6 +122,7 @@ class Orchestrator(QObject):
         sink: OutputSink,
         history: HistoryStore,
         desktop=win,
+        services: tuple[CloudService, ...] = (),
     ) -> None:
         super().__init__()
         self._config = config
@@ -122,6 +132,7 @@ class Orchestrator(QObject):
         self._sink = sink
         self._history = history
         self._desktop = desktop
+        self.services = {service.key: service for service in services}
 
         self._profile_key = config.profile_default
         self._paused = False
@@ -130,9 +141,9 @@ class Orchestrator(QObject):
         self._stage = PipelineState.IDLE
         self._shown = PipelineState.IDLE
         self._waiting: list[_Job] = []  # the one being worked on, and those after it
-        self._warming: threading.Thread | None = None
+        self._loading: dict[str, threading.Thread] = {}  # for each AI
         self._slow_loading: threading.Thread | None = None  # waited for in vain
-        self._ai_offline = False
+        self._ai_offline = False  # the one on this PC
         self._server_broken = False  # Ollama didn't start; don't try at every dictation
 
         self._changed.connect(self._publish, Qt.QueuedConnection)
@@ -210,22 +221,22 @@ class Orchestrator(QObject):
 
     def set_profile(self, key: str) -> None:
         self._profile_key = key
+        if not self._config.output.raw_mode:
+            self.prepare_ai()
 
     def set_output_mode(self, mode: str) -> None:
         self._config.output.mode = mode
 
     def set_raw_mode(self, enabled: bool) -> None:
         self._config.output.raw_mode = enabled
-        if enabled:
-            threading.Thread(target=self._llm.release, daemon=True).start()
-        else:  # don't leave starting Ollama to the first dictation
-            self.warm_ai(start_server=self._config.llm.start_ollama)
+        # Don't leave starting Ollama to the first dictation.
+        self.prepare_ai(start_server=self._config.llm.start_ollama)
 
     def set_llm_provider(self, llm: LLMProvider) -> None:
-        """Swap the rewrite backend (e.g. after settings change)."""
+        """Swap the AI on this PC (e.g. after settings change)."""
         old, self._llm = self._llm, llm
         self._server_broken = False
-        self._warming = None  # that was the old one
+        self._loading.pop(THIS_PC, None)  # that was the old one
         threading.Thread(target=old.release, daemon=True).start()
         self.warm_ai()
 
@@ -254,33 +265,62 @@ class Orchestrator(QObject):
         threading.Thread(target=self._warm_at_start, daemon=True, name="ai-start").start()
 
     def _warm_at_start(self) -> None:
-        """When both start with Windows, Ollama can be the later one."""
+        for ai in self._in_use() - {THIS_PC}:
+            self._load(ai)
+        # When both start with Windows, Ollama can be the later one.
         for _ in range(_RETRIES):
-            if self._config.output.raw_mode:
+            if THIS_PC not in self._in_use():
                 return
-            loading = self._load_ai()
-            loading.join()
+            self._load(THIS_PC).join()
             if not self._ai_offline:
                 return
             time.sleep(_RETRY_S)
 
-    def warm_ai(self, start_server: bool = False) -> None:
-        """Have the AI model loaded, with the fixed part of the prompt read."""
-        if not self._config.output.raw_mode:
-            self._load_ai(start_server)
+    def _ai_for(self, style: str) -> str:
+        ai = self._config.ai_for(style)
+        return ai if ai == EXACT or ai in self.services else THIS_PC
 
-    def _load_ai(self, start_server: bool = False) -> threading.Thread:
-        loading = self._warming
+    def _in_use(self) -> set[str]:
+        """The AIs that the chosen writing style can need."""
+        if self._config.output.raw_mode:
+            return set()
+        styles = AUTO_STYLES if self._profile_key == AUTO_PROFILE else (self._profile_key,)
+        return {self._ai_for(style) for style in styles} - {EXACT}
+
+    def _provider(self, ai: str) -> LLMProvider:
+        return self.services.get(ai, self._llm)
+
+    def prepare_ai(self, start_server: bool = False) -> None:
+        """After a change of who cleans up what: get those ready that are needed now, and
+        let the others go."""
+        used = self._in_use()
+        for ai in (THIS_PC, *self.services):
+            if ai in used:
+                self._load(ai, start_server)
+            else:
+                threading.Thread(target=self._provider(ai).release, daemon=True).start()
+
+    def warm_ai(self) -> None:
+        """Have the model on this PC loaded, if the chosen writing style can need it."""
+        if THIS_PC in self._in_use():
+            self._load(THIS_PC)
+
+    def _load(self, ai: str, start_server: bool = False) -> threading.Thread:
+        """Get an AI ready: the model loaded and the fixed part of the prompt read, or the
+        connection to a cloud service open."""
+        loading = self._loading.get(ai)
         if loading is None or not loading.is_alive():
-            loading = threading.Thread(target=self._warm_ai, args=(self._llm, start_server),
+            loading = threading.Thread(target=self._get_ready, args=(ai, start_server),
                                        daemon=True, name="ai-warm")
             loading.start()
-            self._warming = loading
+            self._loading[ai] = loading
         return loading
 
-    def _warm_ai(self, llm: LLMProvider, start_server: bool) -> None:
-        prefix, params = build_prefix(self._config.vocabulary), self._params()
-        self._ai_offline = False
+    def _get_ready(self, ai: str, start_server: bool) -> None:
+        llm = self._provider(ai)
+        prefix, params = build_prefix(self._config.vocabulary), self._params(ai)
+        if ai == THIS_PC:
+            self._ai_offline = False
         try:
             try:
                 llm.warm(prefix, params)
@@ -291,10 +331,11 @@ class Orchestrator(QObject):
                     self._server_broken = True
                     raise
                 llm.warm(prefix, params)
-            if self._config.output.raw_mode:
-                llm.release()  # switched off meanwhile, or only needed once
+            if ai not in self._in_use() | {job.ai for job in list(self._waiting)}:
+                llm.release()  # the user chose another one meanwhile
         except LLMError as exc:
-            self._ai_offline = exc.kind == "offline"
+            if ai == THIS_PC:
+                self._ai_offline = exc.kind == "offline"
             log.info("The AI isn't ready (%s)", exc.kind)
         except Exception:
             log.exception("Could not get the AI ready")
@@ -360,8 +401,8 @@ class Orchestrator(QObject):
         profile = self._profile_key
         if profile == AUTO_PROFILE:
             profile = profile_for_app(target.exe, target.title) if target else "general"
-        job = _Job(target, profile)
-        job.exact_only = self._config.output.raw_mode
+        job = _Job(target, profile, self._ai_for(profile))
+        job.exact_only = self._config.output.raw_mode or job.ai == EXACT
         self._sink.keep()  # the last paste is history now,
         for old in list(self._waiting):
             if old.session is not None:  # and so is a cleanup meant to replace it
@@ -379,7 +420,7 @@ class Orchestrator(QObject):
         self._publish()
         threading.Thread(target=self._keep_awake, daemon=True, name="keep-awake").start()
         if not job.exact_only:
-            self.warm_ai(start_server=self._config.llm.start_ollama)
+            self._load(job.ai, start_server=self._config.llm.start_ollama)
 
     def _end_recording(self) -> _Job:
         job = self._recording
@@ -426,11 +467,12 @@ class Orchestrator(QObject):
 
         self._add_task(swap)
 
-    def clean_up(self, session: Session, replace: bool = True) -> None:
+    def clean_up(self, session: Session, replace: bool = True, here: bool = False) -> None:
         """Have the AI rewrite a dictation that was kept as exact words, starting
         Ollama if needed. ``replace`` also swaps it in where it was pasted, if
-        nothing was typed since."""
-        job = _Job(None, session.profile)
+        nothing was typed since. ``here``: on this PC, whatever the style says."""
+        ai = self._ai_for(session.profile)
+        job = _Job(None, session.profile, THIS_PC if here or ai == EXACT else ai)
         job.session, job.quiet = session, not replace
         self._add_task(lambda: self._clean_up_later(job, session, replace), job)
 
@@ -459,7 +501,8 @@ class Orchestrator(QObject):
     def shut_down(self) -> None:
         if self._recording is not None:
             self._discard()
-        self._llm.release()
+        for llm in (self._llm, *self.services.values()):
+            llm.release()
 
     # --- worker thread ------------------------------------------------------
     def _add_task(self, task, job: _Job | None = None) -> None:
@@ -539,7 +582,7 @@ class Orchestrator(QObject):
             session.problem, session.problem_kind = "Another app is blocking the clipboard", "clipboard"
         log.info("Dictation %s: %.1f s of speech, %d words | recognition %.2f s, cleanup %.2f s%s, "
                  "output %.2f s", session.delivery, job.seconds, len(raw.split()), t1 - t0, t2 - t1,
-                 f" ({session.problem_kind})" if session.problem_kind else "",
+                 "".join(f" ({note})" for note in (job.ai, session.problem_kind) if note),
                  time.perf_counter() - t3)
         self.finished.emit(session)
 
@@ -561,9 +604,11 @@ class Orchestrator(QObject):
             log.exception("Could not save the dictation to history")
 
     # --- AI cleanup -----------------------------------------------------------
-    def _params(self) -> ModelParams:
-        llm = self._config.llm
-        return ModelParams(model=llm.model, temperature=llm.temperature, top_p=llm.top_p,
+    def _params(self, ai: str) -> ModelParams:
+        llm, service = self._config.llm, self.services.get(ai)
+        model = llm.model if service is None else (
+            self._config.cloud_models.get(ai) or service.default_model)
+        return ModelParams(model=model, temperature=llm.temperature, top_p=llm.top_p,
                            max_tokens=llm.max_tokens)
 
     def _clean_up(self, job: _Job, session: Session, late: bool = False) -> None:
@@ -571,21 +616,24 @@ class Orchestrator(QObject):
         Otherwise leave the exact words there and say why in ``session.problem``.
         ``late``: the words are already there, and the user asked for a cleanup."""
         self._set_stage(PipelineState.REWRITING)
-        limit = self._config.llm.timeout_s
-        loading = self._load_ai() if late else self._warming
+        session.asked = job.ai
+        limit, service = self._config.llm.timeout_s, self.services.get(job.ai)
+        loading = self._load(job.ai) if late else self._loading.get(job.ai)
         if loading is not None and loading.is_alive():  # or Ollama is still starting
             wait = limit if late else 0 if loading is self._slow_loading else _LOADING_S
             self._wait_for(job, loading.join, min(wait, limit))
             if loading.is_alive() and not (job.cancelled or job.exact_only):
                 self._slow_loading = loading
                 log.warning("The AI is still loading")
-                session.problem, session.problem_kind = "The AI is still loading", "slow"
+                session.problem_kind = "slow"
+                session.problem = (f"{service.name} is still getting ready" if service
+                                   else "The AI is still loading")
                 return
         vocabulary = self._config.vocabulary
         said = enforce_vocabulary(session.raw_transcript, vocabulary)
         profile = get_profile(job.profile, self._config.custom_profiles)
-        messages, params = build_messages(said, profile, vocabulary), self._params()
-        llm, stop = self._llm, threading.Event()
+        messages, params = build_messages(said, profile, vocabulary), self._params(job.ai)
+        llm, stop = self._provider(job.ai), threading.Event()
         result = self._wait_for(job, lambda: llm.rewrite(messages, params, stop), limit)
         stop.set()
 
@@ -597,6 +645,7 @@ class Orchestrator(QObject):
         elif isinstance(error, LLMError):
             log.warning("Cleanup failed (%s): %s", error.kind, error)
             session.problem, session.problem_kind = error.short, error.kind
+            session.problem_link = error.link
         elif error is not None:
             log.error("Cleanup failed", exc_info=error)
             session.problem, session.problem_kind = "Cleanup failed", "error"
@@ -609,8 +658,9 @@ class Orchestrator(QObject):
             if why:
                 session.problem, session.problem_kind = why, "rejected"
             else:
-                session.rewritten, session.model = clean, params.model
-                session.problem = session.problem_kind = ""
+                session.rewritten = clean
+                session.model = "/".join(filter(None, (job.ai, params.model)))
+                session.problem = session.problem_kind = session.problem_link = ""
 
     @staticmethod
     def _wait_for(job: _Job, work, timeout: float) -> dict:
@@ -635,7 +685,8 @@ class Orchestrator(QObject):
         return result
 
     def _clean_up_later(self, job: _Job, session: Session, replace: bool) -> None:
-        start = session.problem_kind == "offline"  # known, so the user asked for this
+        # Known to be off, so the user asked for this.
+        start = session.problem_kind == "offline" and job.ai == THIS_PC
         if not start:
             self._clean_up(job, session, late=True)
             start = session.problem_kind == "offline" and self._config.llm.start_ollama
@@ -653,7 +704,7 @@ class Orchestrator(QObject):
             if not job.quiet:
                 self.cancelled.emit("Kept your exact words")
         elif session.problem:
-            self.failed.emit(f"{session.problem}. Your exact words are still there.")
+            self.cleanupFailed.emit(session)
         else:
             self._set_stage(PipelineState.DELIVERING)
             if session.id is not None:
@@ -661,5 +712,5 @@ class Orchestrator(QObject):
             session.delivery = (self._sink.replace(session.rewritten) if replace
                                 else Delivery.KEPT).value
             self.finished.emit(session)
-        if self._config.output.raw_mode:
-            self._llm.release()  # that was an exception; don't hold on to the memory
+        if job.ai not in self._in_use():
+            self._provider(job.ai).release()  # that was an exception; free the memory again

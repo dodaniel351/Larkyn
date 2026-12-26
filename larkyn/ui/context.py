@@ -13,13 +13,12 @@ from dataclasses import dataclass
 from PySide6.QtCore import QLocale, QObject, QTime, Signal
 
 from larkyn.audio.capture import microphones
-from larkyn.config import AUTO_PROFILE, AppConfig
+from larkyn.config import AUTO_PROFILE, EXACT, ONLY_ON_THIS_PC, THIS_PC, AppConfig
 from larkyn.core.interfaces import Session
 from larkyn.core.orchestrator import Orchestrator
 from larkyn.history.store import SqliteHistoryStore
+from larkyn.llm.cloud import CloudService
 from larkyn.prompt.profiles import all_profiles, get_profile
-
-EXACT = "exact"  # the choice "My exact words", stored as raw mode
 
 
 class SignalBus(QObject):
@@ -71,6 +70,38 @@ class UiContext:
                 *((key, profile.name) for key, profile in profiles.items()),
                 (EXACT, "My exact words")]
 
+    # --- who cleans up what -------------------------------------------------
+    @property
+    def services(self) -> dict[str, CloudService]:
+        return self.orchestrator.services
+
+    def ais(self, style: str) -> list[tuple[str, str]]:
+        """(key, name) of everything that can clean up a writing style."""
+        chosen = self.config.style_ai.get(style, THIS_PC)
+        cloud = [] if style in ONLY_ON_THIS_PC else [
+            (key, service.name if service.connected else f"{service.name} (not connected)")
+            for key, service in self.services.items() if service.connected or key == chosen]
+        return [(THIS_PC, "This PC"), *cloud, (EXACT, "My exact words")]
+
+    def set_ai(self, styles: list[str], ai: str) -> None:
+        for style in styles:
+            if ai in (THIS_PC, EXACT) or style not in ONLY_ON_THIS_PC:
+                self.config.set_ai_for(style, ai)
+        self.config.save()
+        self.orchestrator.prepare_ai()
+
+    def stop_using(self, service: str) -> list[str]:
+        """The user has signed out of a service. Returns the styles that used it."""
+        styles = [style for style, ai in self.config.style_ai.items() if ai == service]
+        self.config.cloud_models.pop(service, None)
+        self.set_ai(styles, THIS_PC)
+        return styles
+
+    def set_model(self, service: str, model: str) -> None:
+        self.config.cloud_models[service] = model
+        self.config.save()
+        self.orchestrator.prepare_ai()
+
     def microphones(self) -> list[tuple[str, str]]:
         """(device, name) of everything the user can choose from."""
         chosen, names = self.config.stt.microphone, microphones()
@@ -85,13 +116,16 @@ class UiContext:
         self.bus.microphoneChanged.emit(name)
 
     def describe(self, session: Session, exact: bool = False, clock: bool = False) -> str:
-        """"Notepad, meeting notes style, 1:45 PM"."""
+        """"Outlook, email style with ChatGPT, 1:45 PM"."""
         if exact or not session.model:
             style = "exact words"
         else:
             style = get_profile(session.profile, self.config.custom_profiles).label + " style"
             if not style[:2].isupper():  # "IT style" stays as it is
                 style = style[:1].lower() + style[1:]
+            service = self.services.get(session.model.partition("/")[0])
+            if service is not None:
+                style += f" with {service.name}"
         return ", ".join(filter(None, (session.app, style, when(session.timestamp, clock))))
 
 

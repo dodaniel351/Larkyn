@@ -23,7 +23,7 @@ from larkyn.config import AppConfig, history_db_path
 from larkyn.core.orchestrator import Orchestrator
 from larkyn.history.store import SqliteHistoryStore
 from larkyn.hotkey import HotkeyListener
-from larkyn.llm.factory import build_llm
+from larkyn.llm.factory import build_llm, build_services
 from larkyn.llm.ollama_provider import REFRESH_S
 from larkyn.logging_setup import setup_logging
 from larkyn.output.sink import SystemOutputSink
@@ -176,7 +176,8 @@ def main() -> int:
     sink = SystemOutputSink(paste_delay_ms=config.output.paste_delay_ms)
     history = SqliteHistoryStore(history_db_path())
     orchestrator = Orchestrator(
-        config, capture, build_transcriber(config), build_llm(config.llm), sink, history)
+        config, capture, build_transcriber(config), build_llm(config.llm), sink, history,
+        services=build_services())
 
     # --- UI -------------------------------------------------------------------
     bus = SignalBus()
@@ -198,6 +199,7 @@ def main() -> int:
     panel.dictationsWanted.connect(lambda: window().show_dictations())
     panel.settingsWanted.connect(lambda: window().show_settings())
     overlay.settingsWanted.connect(lambda: window().show_settings())
+    overlay.cloudWanted.connect(lambda: window().show_cloud())
     server = answer_new_launches(panel)
 
     # --- hotkey -----------------------------------------------------------------

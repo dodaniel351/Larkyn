@@ -25,6 +25,7 @@ _user32 = ctypes.WinDLL("user32", use_last_error=True)
 _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
 _dwmapi = ctypes.WinDLL("dwmapi")
 _version = ctypes.WinDLL("version")
+_crypt32 = ctypes.WinDLL("crypt32", use_last_error=True)
 
 _EnumProc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 _ULONG_PTR = ctypes.c_size_t
@@ -47,6 +48,17 @@ class _INPUTUNION(ctypes.Union):
 
 class _INPUT(ctypes.Structure):
     _fields_ = [("type", wintypes.DWORD), ("u", _INPUTUNION)]
+
+
+class _BLOB(ctypes.Structure):
+    _fields_ = [("size", wintypes.DWORD), ("data", ctypes.c_void_p)]
+
+
+class _JOBLIMITS(ctypes.Structure):  # JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+    _fields_ = [("times", ctypes.c_int64 * 2), ("LimitFlags", wintypes.DWORD),
+                ("workingSets", ctypes.c_size_t * 2), ("processes", wintypes.DWORD),
+                ("affinity", _ULONG_PTR), ("classes", wintypes.DWORD * 2),
+                ("io", ctypes.c_uint64 * 6), ("memory", ctypes.c_size_t * 4)]
 
 
 def _declare(dll, name, restype, *argtypes):
@@ -88,6 +100,14 @@ _declare(_kernel32, "GlobalAlloc", _H, wintypes.UINT, ctypes.c_size_t)
 _declare(_kernel32, "GlobalLock", wintypes.LPVOID, _H)
 _declare(_kernel32, "GlobalUnlock", _B, _H)
 _declare(_kernel32, "GlobalFree", _H, _H)
+_declare(_kernel32, "LocalFree", _H, _H)
+_declare(_kernel32, "CreateJobObjectW", _H, wintypes.LPVOID, wintypes.LPCWSTR)
+_declare(_kernel32, "SetInformationJobObject", _B, _H, ctypes.c_int, wintypes.LPVOID, _D)
+_declare(_kernel32, "AssignProcessToJobObject", _B, _H, _H)
+_declare(_kernel32, "TerminateJobObject", _B, _H, wintypes.UINT)
+for _name in ("CryptProtectData", "CryptUnprotectData"):
+    _declare(_crypt32, _name, _B, ctypes.POINTER(_BLOB), wintypes.LPVOID, wintypes.LPVOID,
+             wintypes.LPVOID, wintypes.LPVOID, _D, ctypes.POINTER(_BLOB))
 _declare(_dwmapi, "DwmGetWindowAttribute", ctypes.c_long, wintypes.HWND, _D, wintypes.LPVOID, _D)
 _declare(_version, "GetFileVersionInfoSizeW", _D, wintypes.LPCWSTR, ctypes.POINTER(_D))
 _declare(_version, "GetFileVersionInfoW", _B, wintypes.LPCWSTR, _D, _D, wintypes.LPVOID)
@@ -282,3 +302,47 @@ def _put(kind: int, data: bytes) -> None:
     if not _user32.SetClipboardData(kind, memory):  # Windows owns the memory from here
         _kernel32.GlobalFree(memory)
         raise ClipboardBusy
+
+
+# --- secrets ------------------------------------------------------------------
+def protect(data: bytes) -> bytes:
+    """Encrypt something so that only this Windows user on this PC can read it."""
+    return _crypt(_crypt32.CryptProtectData, data)
+
+
+def unprotect(data: bytes) -> bytes:
+    """The other way round. OSError if it was encrypted for somebody else."""
+    return _crypt(_crypt32.CryptUnprotectData, data)
+
+
+def _crypt(call, data: bytes) -> bytes:
+    source = ctypes.create_string_buffer(data, len(data))
+    given, made = _BLOB(len(data), ctypes.addressof(source)), _BLOB()
+    if not call(ctypes.byref(given), None, None, None, None, 1, ctypes.byref(made)):  # no window
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        return ctypes.string_at(made.data, made.size)
+    finally:
+        _kernel32.LocalFree(made.data)
+
+
+# --- helper programs ------------------------------------------------------------
+class Tether:
+    """Ends a program with everything it has started, at the latest when Larkyn itself
+    ends. Windows sees to that, so it also holds if Larkyn crashes."""
+
+    def __init__(self, process) -> None:
+        self._job = _kernel32.CreateJobObjectW(None, None)
+        limits = _JOBLIMITS(LimitFlags=0x2000)  # KILL_ON_JOB_CLOSE
+        if not (_kernel32.SetInformationJobObject(self._job, 9, ctypes.byref(limits),
+                                                  ctypes.sizeof(limits))
+                and _kernel32.AssignProcessToJobObject(self._job, int(process._handle))):
+            error = ctypes.WinError(ctypes.get_last_error())
+            process.kill()
+            raise error
+
+    def end(self) -> None:
+        if self._job:
+            _kernel32.TerminateJobObject(self._job, 1)
+            _kernel32.CloseHandle(self._job)
+            self._job = None

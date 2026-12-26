@@ -25,17 +25,18 @@ _DESCRIPTION = (
     "up and pastes it into the app you're in. It takes out filler words, fixes the "
     "grammar and turns rambling speech into clear writing. If you prefer, it "
     "pastes your exact words instead, which is faster.\n\n"
-    "Everything runs on your PC. No cloud, no telemetry, and your words never "
-    "leave the machine."
+    "Everything runs on your PC, and there is no telemetry. Your words only leave "
+    "it if you connect a cloud AI and choose it for a writing style."
 )
 
 _TECH = [
     ("Speech recognition", "OpenAI Whisper (large-v3-turbo) via faster-whisper / "
                            "CTranslate2, GPU-accelerated with CUDA"),
-    ("Writing engine", "Google Gemma 4 (e2b-it-qat) served locally by Ollama"),
+    ("Writing engine", "Google Gemma 4 (e2b-it-qat) served locally by Ollama, or a cloud AI "
+                       "that you connect"),
     ("Interface", "Python · PySide6 (Qt) · Fluent Design widgets · Figtree typeface "
                   "(SIL Open Font License)"),
-    ("Storage", "SQLite with full-text search — history never leaves your PC"),
+    ("Storage", "SQLite with full-text search, kept on your PC"),
     ("Packaging", "PyInstaller · Inno Setup"),
 ]
 
@@ -70,7 +71,7 @@ class AboutPage(QWidget):
         al = QVBoxLayout(about_card)
         al.setContentsMargins(24, 18, 24, 18)
         al.setSpacing(8)
-        al.addWidget(StrongBodyLabel("Voice to polished writing. 100% local."))
+        al.addWidget(StrongBodyLabel("Voice to polished writing, on your own PC."))
         desc = BodyLabel(_DESCRIPTION)
         desc.setWordWrap(True)
         al.addWidget(desc)
@@ -101,6 +102,11 @@ class AboutPage(QWidget):
         links.addStretch(1)
         cl.addLayout(links)
         cl.addWidget(CaptionLabel("Open source under the MIT License."))
+        independent = CaptionLabel(
+            "Larkyn is an independent project. It isn't affiliated with or endorsed by OpenAI, "
+            "Anthropic, Google or xAI. ChatGPT and its logo are trademarks of OpenAI.")
+        independent.setWordWrap(True)
+        cl.addWidget(independent)
         root.addWidget(credit_card)
 
         root.addStretch(1)

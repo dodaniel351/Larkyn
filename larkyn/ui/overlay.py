@@ -13,11 +13,12 @@ from __future__ import annotations
 import math
 import time
 
-from PySide6.QtCore import QObject, QPointF, QRect, Qt, QTimer, Signal
-from PySide6.QtGui import QPainter, QPen, QPolygonF
+from PySide6.QtCore import QObject, QPointF, QRect, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QDesktopServices, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QWidget
 
 from larkyn import win
+from larkyn.config import THIS_PC
 from larkyn.core.interfaces import Delivery, PipelineState, Session, Target
 from larkyn.prompt.profiles import get_profile
 from larkyn.ui import theme
@@ -273,6 +274,7 @@ _WORKING = (PipelineState.TRANSCRIBING, PipelineState.REWRITING, PipelineState.S
 
 class Overlay(QObject):
     settingsWanted = Signal()
+    cloudWanted = Signal()
 
     def __init__(self, ctx: UiContext, desktop=win) -> None:
         super().__init__()
@@ -291,6 +293,7 @@ class Overlay(QObject):
         orch.finished.connect(self._on_finished)
         orch.swapped.connect(self._on_swapped)
         orch.failed.connect(self.warn)
+        orch.cleanupFailed.connect(self._on_cleanup_failed)
         orch.cancelled.connect(self._on_nothing)
         orch.undone.connect(lambda: self._on_nothing("Taken back"))
 
@@ -330,7 +333,9 @@ class Overlay(QObject):
     def _style(self, job) -> str:
         if job.exact_only:
             return "My exact words"
-        return f"{get_profile(job.profile, self._config.custom_profiles).label} style"
+        style = f"{get_profile(job.profile, self._config.custom_profiles).label} style"
+        service = self._orch.services.get(job.ai)
+        return f"{style}, {service.name}" if service else style
 
     def _doing(self, state: PipelineState) -> str:
         if state == PipelineState.STARTING_AI:
@@ -341,11 +346,16 @@ class Overlay(QObject):
             job = self._orch.active_job
             if job is not None and job.exact_only:
                 return "Writing it down"
-        return "Cleaning up"
+        return self._cleaning()
+
+    def _cleaning(self) -> str:
+        job = self._orch.active_job
+        service = self._orch.services.get(job.ai) if job is not None else None
+        return f"Cleaning up with {service.name}" if service else "Cleaning up"
 
     def _offer_exact_words(self) -> None:
         if self._orch.state == PipelineState.REWRITING:
-            self.tag.say("Cleaning up", [("Use my exact words", self._orch.skip_cleanup)])
+            self.tag.say(self._cleaning(), [("Use my exact words", self._orch.skip_cleanup)])
 
     def _clock(self) -> str:
         minutes, seconds = divmod(int(self._orch.recording_seconds), 60)
@@ -387,8 +397,27 @@ class Overlay(QObject):
         if self._result:
             self.line.vanish()
 
+    def _problem(self, session: Session) -> tuple[str, list]:
+        """Why there is no clean version, and what the user can do about it."""
+        orch, kind = self._orch, session.problem_kind
+        again = lambda: orch.clean_up(session, here=session.asked == THIS_PC)  # noqa: E731
+        here = ("Use this PC's AI", lambda: orch.clean_up(session, here=True))
+        if kind == "offline":
+            return "Cleanup is off", [("Start Ollama and retry", again, True)]
+        if kind in ("slow", "error"):
+            cloud = session.asked != THIS_PC
+            return session.problem, [("Try again", again, True), *([here] if cloud else [])]
+        if kind == "missing":
+            return session.problem, [("Open settings", self.settingsWanted.emit, True)]
+        if kind == "limit":
+            usage = lambda: QDesktopServices.openUrl(QUrl(session.problem_link))  # noqa: E731
+            return session.problem, [("Manage usage", usage, True), here]
+        if kind in ("signin", "model"):
+            return session.problem, [("Open Cloud AI", self.cloudWanted.emit, True), here]
+        return session.problem, []
+
     def _on_finished(self, session: Session) -> None:
-        orch, where = self._orch, session.delivery
+        where = session.delivery
         if where == Delivery.KEPT and not session.problem and session.output_mode != "draft":
             return  # cleaned up from the panel
         if where == Delivery.MOVED:
@@ -396,22 +425,20 @@ class Overlay(QObject):
         elif session.problem:
             words = ("Pasted" if where == Delivery.PASTED else
                      "Copied" if where == Delivery.COPIED else "Saved") + " your exact words."
-            clean_up = lambda: orch.clean_up(session)  # noqa: E731
-            why, buttons = session.problem, ()
-            if session.problem_kind == "offline":
-                why, buttons = "Cleanup is off", [("Start Ollama and retry", clean_up, True)]
-            elif session.problem_kind in ("slow", "error"):
-                buttons = [("Try again", clean_up, True)]
-            elif session.problem_kind == "missing":
-                buttons = [("Open settings", self.settingsWanted.emit, True)]
-            elif session.problem_kind == "clipboard":
+            if session.problem_kind == "clipboard":
                 words = "Your words are in Dictations."
+            why, buttons = self._problem(session)
             self._end("problem", f"{why}. {words}", buttons, seconds=8)
         elif where == Delivery.PASTED:
             self._pasted(session, exact=not session.model)
         else:
             text = "Copied" if where == Delivery.COPIED else "Saved in Dictations"
             self._end("done", text, seconds=2.5)
+
+    def _on_cleanup_failed(self, session: Session) -> None:
+        self._look_here()
+        why, buttons = self._problem(session)
+        self._end("problem", f"{why}. Your exact words are still there.", buttons, seconds=8)
 
     def _pasted(self, session: Session, exact: bool) -> None:
         orch, buttons = self._orch, []
@@ -435,9 +462,12 @@ class Overlay(QObject):
         self._end("", text, quiet=True, seconds=1.2)
 
     def warn(self, message: str) -> None:
+        self._look_here()
+        self._end("problem", message, seconds=8)
+
+    def _look_here(self) -> None:
         if not self._every.isActive():  # nothing was going on: this is about now
             self._target = self._desktop.foreground_target()
-        self._end("problem", message, seconds=8)
 
     def on_typed(self) -> None:
         """The user has moved on, so taking the paste back is no longer safe."""

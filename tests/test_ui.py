@@ -5,7 +5,7 @@ import types
 
 import pytest
 from PySide6.QtCore import QPoint, QPointF, QRect, Qt
-from PySide6.QtGui import QWheelEvent
+from PySide6.QtGui import QDesktopServices, QWheelEvent
 from PySide6.QtWidgets import QStyle, QSystemTrayIcon, QWidget
 
 import fakes
@@ -34,11 +34,13 @@ def ui(qt_app, monkeypatch):
     config = AppConfig(profile_default="general")
     capture, desktop = fakes.FakeCapture(), fakes.FakeDesktop()
     speech, llm = fakes.FakeTranscriber(SAID), fakes.FakeLLM(WROTE)
-    history = SqliteHistoryStore(history_db_path())
-    orch = Orchestrator(config, capture, speech, llm, SystemOutputSink(0, desktop), history, desktop)
+    history, cloud = SqliteHistoryStore(history_db_path()), fakes.FakeService()
+    orch = Orchestrator(config, capture, speech, llm, SystemOutputSink(0, desktop), history, desktop,
+                        services=(cloud,))
     ctx = UiContext(config, orch, history, SignalBus())
     return types.SimpleNamespace(ctx=ctx, config=config, orch=orch, desktop=desktop, llm=llm,
-                                 capture=capture, speech=speech, history=history, bus=ctx.bus)
+                                 capture=capture, speech=speech, history=history, bus=ctx.bus,
+                                 cloud=cloud)
 
 
 def _dictate(ui, seconds=2.0):
@@ -223,6 +225,69 @@ def test_the_panel_shows_and_reuses_dictations(ui, wait_for):
     panel._paste.click()
     wait_for(lambda: ui.desktop.text == "um First note.")
     assert not panel.isVisible()
+
+
+def test_the_tag_says_which_cloud_service_is_used(ui, wait_for):
+    overlay = Overlay(ui.ctx, ui.desktop)
+    tag = overlay.tag
+    ui.config.style_ai = {"general": "chatgpt"}
+    ui.cloud.gate.clear()
+    ui.orch.on_hotkey_down()
+    assert tag._text.text() == "General style, ChatGPT"
+    ui.orch._recording.started -= 2
+    ui.orch.on_hotkey_up()
+    wait_for(lambda: ui.cloud.asked)
+    wait_for(lambda: tag._text.text() == "Cleaning up with ChatGPT")
+    overlay._offer_exact_words()
+    assert tag._text.text() == "Cleaning up with ChatGPT" and "Use my exact words" in _buttons(tag)
+    ui.cloud.gate.set()
+    wait_for(lambda: tag._text.text() == "Pasted")
+    session, = ui.history.recent(1)
+    assert "general style with ChatGPT" in ui.ctx.describe(session)
+
+
+@pytest.mark.parametrize("kind", ["error", "slow"])
+def test_no_internet_still_leaves_this_pc(ui, wait_for, kind):
+    overlay = Overlay(ui.ctx, ui.desktop)
+    ui.config.style_ai = {"general": "chatgpt"}
+    ui.cloud.error = LLMError("x", kind=kind, short="Can't reach ChatGPT")
+    _dictate(ui)
+    wait_for(lambda: "Can't reach" in overlay.tag._text.text())
+    assert _buttons(overlay.tag) == ["Try again", "Use this PC's AI"]
+    _press(overlay.tag, "Use this PC's AI")
+    wait_for(lambda: ui.desktop.text == WROTE)
+    assert ui.cloud.asked == 1
+
+
+@pytest.mark.parametrize("kind, first", [("limit", "Manage usage"), ("signin", "Open Cloud AI"),
+                                         ("model", "Open Cloud AI")])
+def test_cloud_trouble_comes_with_a_way_out(ui, wait_for, monkeypatch, kind, first):
+    overlay, opened = Overlay(ui.ctx, ui.desktop), []
+    tag = overlay.tag
+    monkeypatch.setattr(QDesktopServices, "openUrl", lambda url: opened.append(url.toString()))
+    overlay.cloudWanted.connect(lambda: opened.append("Cloud AI"))
+    ui.config.style_ai = {"general": "chatgpt"}
+    ui.cloud.error = LLMError("x", kind=kind, short="ChatGPT said no", link="https://example.com/u")
+    _dictate(ui)
+    wait_for(lambda: "said no" in tag._text.text())
+    assert tag._text.text() == "ChatGPT said no. Pasted your exact words."
+    assert _buttons(tag) == [first, "Use this PC's AI"]
+    _press(tag, first)
+    assert opened == ["https://example.com/u" if kind == "limit" else "Cloud AI"]
+
+    _dictate(ui)
+    wait_for(lambda: "said no" in tag._text.text() and tag.isVisible())
+    ui.llm.error = LLMError("broken", short="Cleanup failed")
+    _press(tag, "Use this PC's AI")
+    wait_for(lambda: tag._text.text() == "Cleanup failed. Your exact words are still there.")
+    # Whoever chose this PC's AI doesn't get the cloud again with the next button.
+    ui.config.llm.start_ollama = False
+    ui.llm.error = LLMError("off", kind="offline", short="Ollama isn't running")
+    _press(tag, "Try again")
+    wait_for(lambda: "off" in tag._text.text())
+    _press(tag, "Start Ollama and retry")
+    wait_for(lambda: ui.desktop.text.endswith(WROTE))
+    assert ui.cloud.asked == 2  # once for each dictation
 
 
 def test_the_panel_cleans_up_an_old_dictation(ui, wait_for, monkeypatch):

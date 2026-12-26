@@ -10,24 +10,18 @@ from __future__ import annotations
 import logging
 import os
 import threading
-import time
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QKeySequence
-from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
 from qfluentwidgets import (
-    BodyLabel,
-    CaptionLabel,
-    CardWidget,
     ComboBox,
     DoubleSpinBox,
     FluentIcon,
     LineEdit,
     PrimaryPushButton,
     PushButton,
-    ScrollArea,
     SpinBox,
-    StrongBodyLabel,
     SwitchButton,
     TitleLabel,
 )
@@ -36,12 +30,10 @@ from larkyn import autostart
 from larkyn.config import LLMConfig, app_data_dir
 from larkyn.core.interfaces import ModelParams
 from larkyn.hotkey import parse_hotkey
-from larkyn.llm.errors import LLMError
 from larkyn.llm.factory import build_llm
 from larkyn.logging_setup import logs_with_dictations, remove_dictations_from_logs
-from larkyn.prompt.profiles import build_messages, build_prefix, get_profile
 from larkyn.ui.context import UiContext, hotkey_name
-from larkyn.ui.pages.common import fill, say
+from larkyn.ui.pages.common import Card, caption, drop_down, fill, say, scrolling, try_out
 
 log = logging.getLogger("larkyn.ui")
 
@@ -60,7 +52,6 @@ _HOTKEY_MODES = [("hold", "Hold to talk, let go to paste"),
 _OUTPUTS = [("paste", "Paste it where I'm typing"), ("clipboard", "Only copy it"),
             ("draft", "Only save it in Dictations")]
 _THEMES = [("auto", "Same as Windows"), ("light", "Light"), ("dark", "Dark")]
-_TEST_SENTENCE = "um so this is just a a quick test of the the cleanup"
 
 _QT_MOD_MAP = [
     (Qt.ControlModifier, "<ctrl>"),
@@ -190,55 +181,14 @@ def _switch(on: bool) -> SwitchButton:
     return switch
 
 
-def _drop_down(choices, current) -> ComboBox:
-    box = ComboBox()
-    fill(box, choices, current)
-    return box
-
-
 def _line(text: str) -> LineEdit:
     line = LineEdit()
     line.setText(text)
     return line
 
 
-def _caption(text: str = "") -> CaptionLabel:
-    caption = CaptionLabel(text)
-    caption.setWordWrap(True)
-    return caption
-
-
-class _Card(CardWidget):
-    """A titled group of labelled controls."""
-
-    def __init__(self, title: str, caption: str = "") -> None:
-        super().__init__()
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(24, 18, 24, 18)
-        outer.setSpacing(10)
-        outer.addWidget(StrongBodyLabel(title))
-        if caption:
-            outer.addWidget(_caption(caption))
-        self._grid = QGridLayout()
-        self._grid.setHorizontalSpacing(18)
-        self._grid.setVerticalSpacing(10)
-        self._grid.setColumnStretch(0, 2)
-        self._grid.setColumnStretch(1, 3)
-        outer.addLayout(self._grid)
-
-    def add(self, label: str, control: QWidget) -> QWidget:
-        row = self._grid.rowCount()
-        if label:
-            name = BodyLabel(label)
-            name.setWordWrap(True)
-            self._grid.addWidget(name, row, 0)
-            control.setAccessibleName(label)
-        self._grid.addWidget(control, row, 1)
-        return control
-
-
 class SettingsPage(QWidget):
-    _tested = Signal(bool, str)
+    _tested = Signal(str)
 
     def __init__(self, ctx: UiContext, parent=None) -> None:
         super().__init__(parent)
@@ -258,65 +208,62 @@ class SettingsPage(QWidget):
         header.addWidget(save)
         page.addLayout(header)
 
-        scroll = ScrollArea()
-        container = QWidget()
-        cards = QVBoxLayout(container)
-        cards.setContentsMargins(36, 4, 36, 28)
-        cards.setSpacing(16)
+        cards = scrolling(page)
 
         # --- AI cleanup ----------------------------------------------------
-        card = _Card(
-            "AI cleanup",
+        card = Card(
+            "AI cleanup on this PC",
             "The model that turns your words into clean text. It isn't used while the writing "
-            "style is “My exact words”.")
-        self._provider = card.add("Runs on", _drop_down(_PROVIDERS, cfg.llm.provider))
+            "style is “My exact words”. ChatGPT, Claude, Gemini or Grok can do it instead, but "
+            "that isn't private: see Cloud AI.")
+        self._provider = card.add("Runs on", drop_down(_PROVIDERS, cfg.llm.provider))
         self._endpoint = card.add("Address", _line(cfg.llm.endpoint))
         self._model = card.add("Model", _line(cfg.llm.model))
-        self._keep = card.add("Keep the model in memory", _drop_down(_KEEP, cfg.llm.keep_loaded))
+        self._keep = card.add("Keep the model in memory", drop_down(_KEEP, cfg.llm.keep_loaded))
         self._startOllama = card.add("Start Ollama when it's needed", _switch(cfg.llm.start_ollama))
         self._timeout = card.add("Longest wait before your exact words are used",
                                  _number(_Number, 2, 300, cfg.llm.timeout_s, suffix=" seconds"))
         self._testBtn = card.add("", PushButton(FluentIcon.SYNC, "Test it"))
         self._testBtn.clicked.connect(self._test)
-        self._testResult = card.add("", _caption())
+        self._testResult = card.add("", caption())
         self._testResult.hide()
         cards.addWidget(card)
 
         # --- Speech recognition ---------------------------------------------
-        card = _Card("Speech recognition")
+        card = Card("Speech recognition")
         self._mic = card.add("Microphone", ComboBox())
         fill(self._mic, ctx.microphones(), cfg.stt.microphone)
-        self._whisper = card.add("Model", _drop_down(_WHISPER_MODELS, cfg.stt.model))
-        self._device = card.add("Runs on", _drop_down(_DEVICES, cfg.stt.device))
-        self._deviceNow = card.add("", _caption())
+        self._whisper = card.add("Model", drop_down(_WHISPER_MODELS, cfg.stt.model))
+        self._device = card.add("Runs on", drop_down(_DEVICES, cfg.stt.device))
+        self._deviceNow = card.add("", caption())
         cards.addWidget(card)
 
         # --- Hotkey -----------------------------------------------------------
-        card = _Card(
+        card = Card(
             "Hotkey",
             "Works in every app. Click the box, then press the keys you want. Two keys like "
             "Ctrl and Windows are enough. Esc cancels a dictation.")
         self._hotkey = card.add("Keys", HotkeyEdit(cfg.hotkey.toggle))
-        self._hotkeyMode = card.add("How it works", _drop_down(_HOTKEY_MODES, cfg.hotkey.mode))
+        self._hotkeyMode = card.add("How it works", drop_down(_HOTKEY_MODES, cfg.hotkey.mode))
         cards.addWidget(card)
 
         # --- Output -----------------------------------------------------------
-        card = _Card("When a dictation is ready")
-        self._output = card.add("Do this", _drop_down(_OUTPUTS, cfg.output.mode))
+        card = Card("When a dictation is ready")
+        self._output = card.add("Do this", drop_down(_OUTPUTS, cfg.output.mode))
         self._pasteDelay = card.add(
             "Wait before pasting (raise it if an app pastes older text)",
             _number(_Number, 0, 2000, cfg.output.paste_delay_ms, step=10, suffix=" ms"))
         cards.addWidget(card)
 
         # --- Startup and look -------------------------------------------------
-        card = _Card("Startup and appearance")
+        card = Card("Startup and appearance")
         self._autostart = card.add("Start Larkyn when I sign in to Windows",
                                    _switch(autostart.is_enabled()))
-        self._theme = card.add("Colors of this window", _drop_down(_THEMES, cfg.theme))
+        self._theme = card.add("Colors of this window", drop_down(_THEMES, cfg.theme))
         cards.addWidget(card)
 
         # --- Fine tuning --------------------------------------------------------
-        card = _Card("Fine tuning the AI", "The defaults suit dictation. Change them only if "
+        card = Card("Fine tuning the AI", "The defaults suit dictation. Change them only if "
                      "you use a different model.")
         self._temperature = card.add("Temperature",
                                      _number(_Decimal, 0.0, 2.0, cfg.llm.temperature, step=0.1))
@@ -327,10 +274,10 @@ class SettingsPage(QWidget):
         cards.addWidget(card)
 
         # --- Data ---------------------------------------------------------------
-        card = _Card("Your data", "Dictations and settings are kept in one folder on this PC.")
+        card = Card("Your data", "Dictations and settings are kept in one folder on this PC.")
         folder = card.add("", PushButton(FluentIcon.FOLDER, "Open the folder"))
         folder.clicked.connect(lambda: os.startfile(str(app_data_dir())))
-        self._logNote = card.add("", _caption(
+        self._logNote = card.add("", caption(
             "Earlier versions also wrote every dictation into log files, where deleting it "
             "had no effect. If a dictation once got lost, those files may hold the only copy, "
             "so look there first."))
@@ -338,12 +285,6 @@ class SettingsPage(QWidget):
         self._logBtn.clicked.connect(self._clean_logs)
         cards.addWidget(card)
         cards.addStretch(1)
-
-        scroll.setWidget(container)
-        scroll.setWidgetResizable(True)
-        scroll.setStyleSheet("QScrollArea { border: none; background: transparent; }")
-        container.setStyleSheet("QWidget { background: transparent; }")
-        page.addWidget(scroll, 1)
 
         # What each control sets: (section of the config, name, how to read it).
         self._fields = [
@@ -396,24 +337,10 @@ class SettingsPage(QWidget):
                          args=(self._ctx.config.llm.model_copy(update=chosen),)).start()
 
     def _try_out(self, llm: LLMConfig) -> None:
-        words = self._ctx.config.vocabulary
         params = ModelParams(llm.model, llm.temperature, llm.top_p, llm.max_tokens)
-        try:
-            provider = build_llm(llm)
-            provider.warm(build_prefix(words), params)
-            start = time.perf_counter()
-            answer = provider.rewrite(build_messages(_TEST_SENTENCE, get_profile("general"), words),
-                                      params)
-            took = time.perf_counter() - start
-            self._tested.emit(bool(answer), f"It works. A short cleanup took {took:.1f} seconds."
-                              if answer else "The model answered with nothing. Try another model.")
-        except LLMError as exc:
-            self._tested.emit(False, str(exc))
-        except Exception as exc:  # noqa: BLE001 — a wrong address can fail in many ways
-            log.warning("The AI test failed (%s)", type(exc).__name__)
-            self._tested.emit(False, f"That didn't work: {exc}")
+        self._tested.emit(try_out(build_llm(llm), params, self._ctx.config.vocabulary))
 
-    def _show_test(self, _ok: bool, message: str) -> None:
+    def _show_test(self, message: str) -> None:
         self._testResult.setText(message)
         self._testBtn.setEnabled(True)
 

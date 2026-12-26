@@ -4,6 +4,7 @@ Config is validated with pydantic and persisted as JSON in
 ``%APPDATA%\\Larkyn\\config.json``. Defaults are 100% local and match
 the spec: the rewrite model is ``gemma4:e2b-it-qat`` served over an
 OpenAI-compatible endpoint (Ollama) at ``http://localhost:11434/v1``.
+Sign-ins and keys for cloud services are kept elsewhere: see accounts.py.
 """
 
 from __future__ import annotations
@@ -36,6 +37,14 @@ DEFAULT_VOCABULARY = [
 
 # The profile key that picks a writing profile from the app being typed into.
 AUTO_PROFILE = "auto"
+
+# Who cleans up the words of a writing style: the AI on this PC, nobody, or a cloud
+# service by its key ("chatgpt").
+THIS_PC = ""
+EXACT = "exact"
+# These never go to a cloud service, whatever the file says. None of the services has
+# an agreement that covers patient details under the plans they can be used with here.
+ONLY_ON_THIS_PC = frozenset({"clinical"})
 
 _OLD_TIMEOUT_S = 120  # default before a failed cleanup fell back to exact words
 
@@ -114,6 +123,10 @@ class AppConfig(BaseModel):
     vocabulary: list[str] = Field(default_factory=lambda: list(DEFAULT_VOCABULARY))
     # key -> guidance text appended to the base system prompt
     custom_profiles: dict[str, str] = Field(default_factory=dict)
+    # writing style -> who cleans it up; the AI on this PC if it isn't listed
+    style_ai: dict[str, str] = Field(default_factory=dict)
+    # cloud service -> model; the service's usual one if it isn't listed
+    cloud_models: dict[str, str] = Field(default_factory=dict)
     # Bumped when a default changes in a way older files should pick up.
     version: int = 2
 
@@ -123,6 +136,17 @@ class AppConfig(BaseModel):
     @property
     def load_problem(self) -> str:
         return self._load_problem
+
+    def ai_for(self, style: str) -> str:
+        """Who cleans up a writing style: THIS_PC, EXACT or a cloud service."""
+        chosen = self.style_ai.get(style, THIS_PC)
+        return THIS_PC if style in ONLY_ON_THIS_PC and chosen != EXACT else chosen
+
+    def set_ai_for(self, style: str, ai: str) -> None:
+        if ai == THIS_PC:
+            self.style_ai.pop(style, None)
+        else:
+            self.style_ai[style] = ai
 
     # --- persistence --------------------------------------------------------
     @classmethod

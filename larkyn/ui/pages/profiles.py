@@ -1,7 +1,7 @@
 """Writing styles page: choose one, read the built-in ones, make your own.
 
-All styles use the same model; they differ only in what it is told. Built-ins are
-read-only. Custom styles are stored in config as "custom_profiles".
+The styles differ in what the AI is told. Which AI that is can be chosen on the Cloud AI
+page. Built-ins are read-only. Custom styles are stored in config as "custom_profiles".
 """
 
 from __future__ import annotations
@@ -23,9 +23,9 @@ from qfluentwidgets import (
     TitleLabel,
 )
 
-from larkyn.config import AUTO_PROFILE
+from larkyn.config import AUTO_PROFILE, EXACT
 from larkyn.prompt.profiles import BUILTIN_PROFILES, all_profiles
-from larkyn.ui.context import EXACT, UiContext
+from larkyn.ui.context import UiContext
 from larkyn.ui.pages.common import fill, say
 
 
@@ -158,6 +158,9 @@ class ProfilesPage(QWidget):
         self._ctx.config.custom_profiles = {
             (new_key if key == old_key else key): (guidance if key == old_key else text)
             for key, text in self._ctx.config.custom_profiles.items()}
+        styles = self._ctx.config.style_ai
+        if old_key in styles:
+            styles[new_key] = styles.pop(old_key)
         self._replace_in_use(old_key, new_key)
         self._ctx.config.save()
         self._ctx.bus.profilesEdited.emit()
@@ -167,6 +170,7 @@ class ProfilesPage(QWidget):
     def _delete(self) -> None:
         key = self._keys[self._list.currentRow()]
         self._ctx.config.custom_profiles.pop(key, None)
+        self._ctx.config.style_ai.pop(key, None)
         self._replace_in_use(key, "general")
         self._ctx.config.save()
         self._ctx.bus.profilesEdited.emit()

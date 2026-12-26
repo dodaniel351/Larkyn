@@ -7,7 +7,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 PACKAGES = {"qfluentwidgets": "pyside6-fluent-widgets", "faster_whisper": "faster-whisper",
-            "ctranslate2": "faster-whisper"}  # the engine inside faster-whisper
+            "ctranslate2": "faster-whisper",  # the engine inside faster-whisper
+            "jwt": "pyjwt"}
 OPTIONAL = {"nvidia"}  # requirements-gpu.txt; the app runs without it
 
 

@@ -3,7 +3,7 @@
 ; Produces dist\installer\LarkynSetup.exe
 
 #define AppName "Larkyn"
-#define AppVersion "0.3.0"
+#define AppVersion "0.4.0"
 #define AppPublisher "Dermatology Solutions Group"
 #define AppExeName "Larkyn.exe"
 
@@ -23,6 +23,8 @@ UninstallDisplayIcon={app}\{#AppExeName}
 Compression=lzma2/fast
 SolidCompression=yes
 WizardStyle=modern
+; Shown first: what stays on the PC, and that a cloud AI isn't private.
+InfoBeforeFile=privacy.txt
 DisableProgramGroupPage=yes
 ArchitecturesInstallIn64BitMode=x64compatible
 ArchitecturesAllowed=x64compatible
@@ -40,7 +42,7 @@ Type: filesandordirs; Name: "{app}\_internal"
 Source: "..\dist\Larkyn\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExeName}"; Comment: "Voice to polished writing. 100% local."
+Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExeName}"; Comment: "Voice to polished writing, on your own PC."
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; Tasks: desktopicon
 Name: "{userstartup}\{#AppName}"; Filename: "{app}\{#AppExeName}"; Parameters: "--minimized"; Tasks: autostart
 

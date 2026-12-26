@@ -19,7 +19,6 @@ import logging
 import os
 import shutil
 import subprocess
-import sys
 import threading
 import time
 from urllib.parse import urlsplit
@@ -29,6 +28,7 @@ import httpx
 from larkyn.core.interfaces import LLMProvider, ModelParams, Msg
 from larkyn.llm.errors import LLMError, RewriteCancelled
 from larkyn.llm.openai_provider import _clean, direct
+from larkyn.programs import run_hidden
 
 log = logging.getLogger("larkyn.llm")
 
@@ -39,8 +39,6 @@ REFRESH_S = 3600
 # Ollama drops a model it is still loading when the request for it ends, so this has
 # to outlast the slowest load. Nobody waits for it: it runs in the background.
 _LOAD_LIMIT_S = 300
-# Larkyn adds its own CUDA folder to PATH later on; Ollama must not inherit it.
-_CLEAN_PATH = os.environ.get("PATH", "")
 
 
 def native_base_url(endpoint: str) -> str:
@@ -208,7 +206,7 @@ class OllamaNativeProvider(LLMProvider):
             # Any command makes the tool launch the Ollama app hidden, with the
             # options that version expects, and wait for it.
             try:
-                _run_hidden([exe, "ps"], timeout=30)
+                run_hidden([exe, "ps"], timeout=30)
             except (OSError, subprocess.SubprocessError):
                 log.exception("Could not start Ollama")
                 return False
@@ -231,22 +229,3 @@ class OllamaNativeProvider(LLMProvider):
                                   json={"model": self._held, "keep_alive": "5m"})
         except (httpx.HTTPError, ValueError):
             pass
-
-
-def _run_hidden(command: list[str], timeout: float) -> None:
-    """Run another program without a console window or Larkyn's own DLL paths."""
-    env = dict(os.environ, PATH=_CLEAN_PATH)
-    bundle = getattr(sys, "_MEIPASS", None)
-    kernel32 = None
-    if bundle and sys.platform == "win32":
-        import ctypes
-
-        kernel32 = ctypes.windll.kernel32
-        kernel32.SetDllDirectoryW(None)  # child processes inherit this setting
-    try:
-        subprocess.run(command, env=env, timeout=timeout, stdin=subprocess.DEVNULL,
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    finally:
-        if kernel32 is not None:
-            kernel32.SetDllDirectoryW(ctypes.c_wchar_p(bundle))

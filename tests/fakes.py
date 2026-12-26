@@ -12,6 +12,7 @@ from larkyn.core.interfaces import (
     Transcriber,
     TranscriptResult,
 )
+from larkyn.llm.cloud import CloudService
 from larkyn.llm.errors import RewriteCancelled
 
 NOTEPAD = Target(window=1, process=100, exe="notepad.exe", app="Notepad")
@@ -102,6 +103,45 @@ class FakeLLM(LLMProvider):
     def release(self):
         self.held = False
         self.released += 1
+
+
+class FakeService(FakeLLM, CloudService):
+    """A cloud service that is connected as soon as somebody asks."""
+
+    company, default_model = "Somebody", "small"
+    usage_url = "https://example.com/usage"
+
+    def __init__(self, key="chatgpt", name="ChatGPT", reply="Hello from the cloud.",
+                 connected=True):
+        super().__init__(reply)
+        self.key, self.name = key, name
+        self.is_connected, self.has_expired = connected, False
+        self.params = None
+        self.connect_error = None
+
+    @property
+    def connected(self):
+        return self.is_connected
+
+    @property
+    def expired(self):
+        return self.has_expired
+
+    def connect(self, secret="", cancel=None):
+        if self.connect_error:
+            raise self.connect_error
+        self.is_connected = True
+
+    def disconnect(self):
+        self.is_connected = False
+        return ""
+
+    def models(self):
+        return [("small", "Small"), ("large", "Large")]
+
+    def rewrite(self, messages, params, cancel=None):
+        self.params = params
+        return super().rewrite(messages, params, cancel)
 
 
 class FakeDesktop:

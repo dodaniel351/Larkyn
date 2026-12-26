@@ -15,7 +15,13 @@ faster-whisper>=1.0.3,<2
 
 # AI cleanup: Ollama (httpx) or any OpenAI-compatible server (openai)
 httpx>=0.27,<1
-openai>=1.30,<4
+openai>=3.0,<4
+
+# AI cleanup in the cloud, only loaded if somebody uses it. openai and anthropic are
+# built on httpx2; PyJWT checks who has signed in to ChatGPT.
+anthropic>=2.0,<3
+httpx2>=2.7,<3
+PyJWT[crypto]>=2.10,<3
 
 # System integration
 pynput>=1.7.6,<2

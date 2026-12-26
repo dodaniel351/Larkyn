@@ -61,7 +61,7 @@ app.build_transcriber = lambda config: fakes.FakeTranscriber("um hello the the w
 app.build_llm = lambda config: fakes.FakeLLM("Hello world.")
 app.SoundDeviceCapture = lambda **options: fakes.FakeCapture()
 app.SystemOutputSink = lambda **options: SystemOutputSink(0, desktop)
-app.Orchestrator = lambda *parts: Orchestrator(*parts, desktop)
+app.Orchestrator = lambda *parts, **more: Orchestrator(*parts, desktop, **more)
 QSystemTrayIcon.isSystemTrayAvailable = staticmethod(lambda: True)
 
 raise SystemExit(app.main())
